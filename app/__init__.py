@@ -407,6 +407,7 @@ def run_schema_boot():
         except Exception:
             pass
     ensure_meter_sale_rate_schema()
+    ensure_meter_returned_schema()
     ensure_fuel_price_effective_at_schema()
     ensure_stock_batch_schema()
     ensure_inventory_loss_schema()
@@ -878,6 +879,22 @@ def ensure_default_fuel_types(agency_id=None):
         except Exception:
             pass
         print(f'ensure_default_fuel_types skipped: {e}')
+
+
+def ensure_meter_returned_schema():
+    """Liters poured from a meter back into the tank. They stay off the sale."""
+    from sqlalchemy import text, inspect
+
+    inspector = inspect(db.engine)
+    if 'meter_readings' not in inspector.get_table_names():
+        return
+    existing = {col['name'] for col in inspector.get_columns('meter_readings')}
+    if 'liters_returned' in existing:
+        return
+    with db.engine.begin() as conn:
+        conn.execute(text(
+            "ALTER TABLE meter_readings ADD COLUMN liters_returned NUMERIC(12, 3) NOT NULL DEFAULT 0"
+        ))
 
 
 def ensure_meter_sale_rate_schema():

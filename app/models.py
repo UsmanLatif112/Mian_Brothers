@@ -165,6 +165,7 @@ class MeterReading(db.Model):
     opening_reading = db.Column(db.Numeric(12, 3), nullable=False)
     closing_reading = db.Column(db.Numeric(12, 3), nullable=True)
     liters_sold = db.Column(db.Numeric(12, 3), nullable=True, default=0.00)
+    liters_returned = db.Column(db.Numeric(12, 3), nullable=False, default=0.00)  # poured back to the tank
     sale_rate = db.Column(db.Numeric(10, 2), nullable=True)  # snapshot at save (mid-day price splits)
     cogs_total = db.Column(db.Numeric(12, 2), nullable=True)  # FIFO batch cost for liters_sold
     reading_date = db.Column(db.Date, nullable=False, default=datetime.utcnow().date)

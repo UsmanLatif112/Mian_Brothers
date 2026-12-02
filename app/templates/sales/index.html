@@ -421,10 +421,23 @@
                                                 <span class="input-group-text">L</span>
                                             </div>
                                         </div>
+                                        <div class="col-12 col-md-6">
+                                            <label class="form-label form-label-custom">Poured back to tank</label>
+                                            <div class="input-group">
+                                                <input type="number" step="0.001" min="0"
+                                                       class="form-control form-control-custom meter-back meter-optional"
+                                                       name="returned_{{ machine.id }}"
+                                                       data-machine="{{ machine.id }}"
+                                                       placeholder="Optional"
+                                                       disabled>
+                                                <span class="input-group-text">L</span>
+                                            </div>
+                                        </div>
                                     </div>
                                     <small class="text-muted-custom d-block mt-2">
-                                        Sold: <strong class="sold-line" data-machine="{{ machine.id }}">0.00</strong> L
-                                        <span class="ms-1 meter-open-note">· Another reading on this date starts from the last closing. Paste that closing as the opening, then enter the new closing.</span>
+                                        Meter <strong class="meter-line" data-machine="{{ machine.id }}">0.00</strong> L
+                                        · Sale <strong class="sold-line" data-machine="{{ machine.id }}">0.00</strong> L
+                                        <span class="ms-1 meter-open-note">· Leave poured back empty for a normal sale. Another reading on this date starts from the last closing.</span>
                                     </small>
                                 </div>
                             </div>
@@ -438,9 +451,11 @@
                     {% endfor %}
 
                     <div class="p-3 rounded mb-3 d-none" id="meter-summary" style="background: rgba(2,132,199,0.08);">
-                        <div class="d-flex justify-content-between"><span class="text-muted-custom">Total Liters</span><strong><span id="total-liters">0.00</span> L</strong></div>
+                        <div class="d-flex justify-content-between"><span class="text-muted-custom">Meter liters</span><strong><span id="meter-liters">0.00</span> L</strong></div>
+                        <div class="d-flex justify-content-between mt-1"><span class="text-muted-custom">Poured back</span><strong><span id="returned-liters">0.00</span> L</strong></div>
+                        <div class="d-flex justify-content-between mt-1"><span class="text-muted-custom">Sale liters</span><strong><span id="total-liters">0.00</span> L</strong></div>
                         <div class="d-flex justify-content-between mt-1"><span class="text-muted-custom">Rate</span><strong>PKR <span id="fuel-rate">0.00</span>/L</strong></div>
-                        <div class="d-flex justify-content-between mt-1"><span class="text-muted-custom">Total Sale</span><strong class="text-success">PKR <span id="total-amount">0.00</span></strong></div>
+                        <div class="d-flex justify-content-between mt-1"><span class="text-muted-custom">Sale amount</span><strong class="text-success">PKR <span id="total-amount">0.00</span></strong></div>
                     </div>
 
                     <div class="mb-1">
@@ -713,6 +728,8 @@
     const fuelSelect = document.getElementById('fuel_type_id');
     const summaryBox = document.getElementById('meter-summary');
     const submitBtn = document.getElementById('meter-submit');
+    const meterLitersEl = document.getElementById('meter-liters');
+    const returnedLitersEl = document.getElementById('returned-liters');
     const totalLitersEl = document.getElementById('total-liters');
     const fuelRateEl = document.getElementById('fuel-rate');
     const totalAmountEl = document.getElementById('total-amount');
@@ -724,7 +741,7 @@
             block.classList.toggle('d-none', !match);
             block.querySelectorAll('input').forEach(input => {
                 input.disabled = !match;
-                input.required = match;
+                input.required = match && !input.classList.contains('meter-optional');
             });
         });
         if (summaryBox) summaryBox.classList.toggle('d-none', !fuelId);
@@ -784,20 +801,31 @@
         const nativeOpt = fuelSelect.querySelector(`option[value="${fuelId}"]`);
         if (nativeOpt && nativeOpt.dataset.rate) rate = Number(nativeOpt.dataset.rate);
 
+        let meterTotal = 0;
+        let returnedTotal = 0;
         let total = 0;
         document.querySelectorAll(`.machine-block[data-fuel="${fuelId}"]`).forEach(block => {
             block.querySelectorAll('.meter-open').forEach(openInput => {
                 const mid = openInput.dataset.machine;
                 const closeInput = block.querySelector(`.meter-close[data-machine="${mid}"]`);
+                const backInput = block.querySelector(`.meter-back[data-machine="${mid}"]`);
+                const meterEl = block.querySelector(`.meter-line[data-machine="${mid}"]`);
                 const soldEl = block.querySelector(`.sold-line[data-machine="${mid}"]`);
                 const opening = Number(openInput.value || 0);
                 const closing = Number(closeInput?.value || 0);
-                const sold = closing >= opening ? closing - opening : 0;
+                const meter = closing >= opening ? closing - opening : 0;
+                const back = Math.max(0, Number(backInput?.value || 0));
+                const sold = Math.max(0, meter - back);
+                if (meterEl) meterEl.textContent = (window.ofNum || String)(meter, 2);
                 if (soldEl) soldEl.textContent = (window.ofNum || String)(sold, 2);
+                meterTotal += meter;
+                returnedTotal += Math.min(back, meter);
                 total += sold;
             });
         });
         if (fuelRateEl) fuelRateEl.textContent = (window.ofNum || String)(rate, 2);
+        if (meterLitersEl) meterLitersEl.textContent = (window.ofNum || String)(meterTotal, 2);
+        if (returnedLitersEl) returnedLitersEl.textContent = (window.ofNum || String)(returnedTotal, 2);
         if (totalLitersEl) totalLitersEl.textContent = (window.ofNum || String)(total, 2);
         if (totalAmountEl) totalAmountEl.textContent = (window.ofNum || String)(total * rate, 2);
     };
@@ -810,7 +838,7 @@
     if (meterDate) meterDate.addEventListener('change', loadMeterOpenings);
     const meterModal = document.getElementById('meterSaleModal');
     if (meterModal) meterModal.addEventListener('show.bs.modal', loadMeterOpenings);
-    document.querySelectorAll('.meter-open, .meter-close').forEach(el => {
+    document.querySelectorAll('.meter-open, .meter-close, .meter-back').forEach(el => {
         el.addEventListener('input', recalcTotals);
     });
 
@@ -878,15 +906,26 @@
                             <span class="input-group-text">L</span>
                         </div>
                     </div>
+                    <div class="col-12 col-md-6">
+                        <label class="form-label form-label-custom">Poured back to tank</label>
+                        <div class="input-group">
+                            <input type="number" step="0.001" min="0"
+                                   class="form-control form-control-custom meter-back meter-optional"
+                                   name="returned_${machineId}"
+                                   data-machine="${machineId}" placeholder="Optional">
+                            <span class="input-group-text">L</span>
+                        </div>
+                    </div>
                 </div>
                 <small class="text-muted-custom d-block mt-2">
-                    Sold: <strong class="sold-line" data-machine="${machineId}">0.00</strong> L
-                    <span class="ms-1 meter-open-note">· Another reading on this date starts from the last closing. Paste that closing as the opening, then enter the new closing.</span>
+                    Meter <strong class="meter-line" data-machine="${machineId}">0.00</strong> L
+                    · Sale <strong class="sold-line" data-machine="${machineId}">0.00</strong> L
+                    <span class="ms-1 meter-open-note">· Leave poured back empty for a normal sale. Another reading on this date starts from the last closing.</span>
                 </small>
             </div>`;
         col.querySelector('.machine-name').textContent = machineName;
         rowHost.appendChild(col);
-        col.querySelectorAll('.meter-open, .meter-close').forEach((el) => {
+        col.querySelectorAll('.meter-open, .meter-close, .meter-back').forEach((el) => {
             el.addEventListener('input', recalcTotals);
         });
         const fuelIdSel = fuelSelect && (fuelSelect.tomselect ? fuelSelect.tomselect.getValue() : fuelSelect.value);
@@ -894,7 +933,7 @@
         block.classList.toggle('d-none', !active);
         col.querySelectorAll('input').forEach((input) => {
             input.disabled = !active;
-            input.required = active;
+            input.required = active && !input.classList.contains('meter-optional');
         });
         recalcTotals();
     };

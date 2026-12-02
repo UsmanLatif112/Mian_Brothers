@@ -136,6 +136,24 @@ def _filter_args():
     return args
 
 
+def _poured_back_liters(raw, machine_name, meter_liters):
+    """Optional liters taken from this machine and poured back into the tank."""
+    if raw in (None, ''):
+        return 0.0
+    try:
+        returned = float(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f'{machine_name}: poured-back liters must be a number.')
+    if returned < -0.0001:
+        raise ValueError(f'{machine_name}: poured-back liters cannot be negative.')
+    if returned - meter_liters > 0.0001:
+        raise ValueError(
+            f'{machine_name}: poured-back liters ({returned:.3f}) '
+            f'cannot be more than the meter liters ({meter_liters:.3f}).'
+        )
+    return max(returned, 0.0)
+
+
 def _linked_meter_chain(reading, new_opening, new_closing):
     """This reading plus later segments that opened on the previous closing."""
     old_close = float(reading.closing_reading or 0)
@@ -358,12 +376,20 @@ def index():
                     liters = closing - opening
                     if liters <= 0:
                         continue
+                    returned = _poured_back_liters(
+                        request.form.get(f'returned_{machine.id}'),
+                        machine.name,
+                        liters,
+                    )
+                    sale_liters = liters - returned
                     segment_liters += liters
                     machine_sales.append({
                         'machine': machine,
                         'opening': opening,
                         'closing': closing,
                         'liters': liters,
+                        'returned': returned,
+                        'sale_liters': sale_liters,
                     })
 
                 if segment_liters <= 0:
@@ -389,6 +415,8 @@ def index():
                     opening = item['opening']
                     closing = item['closing']
                     liters = item['liters']
+                    returned = item['returned']
+                    sale_liters = item['sale_liters']
 
                     readings = (
                         MeterReading.query
@@ -410,7 +438,8 @@ def index():
                         # Re-edit an existing segment (same opening)
                         old_liters = float(match.liters_sold or 0)
                         match.closing_reading = closing
-                        match.liters_sold = liters
+                        match.liters_sold = sale_liters
+                        match.liters_returned = returned
                         match.closed_by = current_user.id
                         match.closed_at = datetime.utcnow()
                         match.fuel_type_id = fuel_type.id
@@ -418,7 +447,7 @@ def index():
                             match.sale_rate = rate
                         # Keep existing sale_rate on re-edit so a later price
                         # change does not rewrite earlier same-day liters.
-                        stock_delta += liters - old_liters
+                        stock_delta += sale_liters - old_liters
                         touched_readings.append(match)
                     elif latest and latest.closing_reading is not None and _near(
                         opening, latest.closing_reading
@@ -430,7 +459,8 @@ def index():
                             fuel_type_id=fuel_type.id,
                             opening_reading=opening,
                             closing_reading=closing,
-                            liters_sold=liters,
+                            liters_sold=sale_liters,
+                            liters_returned=returned,
                             sale_rate=rate,
                             reading_date=sale_day,
                             recorded_by=current_user.id,
@@ -439,7 +469,7 @@ def index():
                         ))
                         db.session.add(row)
                         touched_readings.append(row)
-                        stock_delta += liters
+                        stock_delta += sale_liters
                     elif not latest:
                         row = stamp_agency(MeterReading(
                             machine_id=machine.id,
@@ -447,7 +477,8 @@ def index():
                             fuel_type_id=fuel_type.id,
                             opening_reading=opening,
                             closing_reading=closing,
-                            liters_sold=liters,
+                            liters_sold=sale_liters,
+                            liters_returned=returned,
                             sale_rate=rate,
                             reading_date=sale_day,
                             recorded_by=current_user.id,
@@ -456,7 +487,7 @@ def index():
                         ))
                         db.session.add(row)
                         touched_readings.append(row)
-                        stock_delta += liters
+                        stock_delta += sale_liters
                     else:
                         last_close = float(latest.closing_reading or latest.opening_reading)
                         raise ValueError(
@@ -476,7 +507,8 @@ def index():
                 db.session.flush()
                 for reading in touched_readings:
                     sold = float(reading.liters_sold or 0)
-                    if sold <= 0:
+                    if sold <= 0.0001:
+                        reverse_consumptions(SOURCE_METER, reading.id)
                         reading.cogs_total = 0
                         continue
                     try:
@@ -492,11 +524,18 @@ def index():
                 db.session.commit()
 
                 day_liters_after = day_liters_before + stock_delta
-                amount = segment_liters * rate
+                sale_liters_total = sum(item['sale_liters'] for item in machine_sales)
+                returned_total = sum(item['returned'] for item in machine_sales)
+                amount = sale_liters_total * rate
+                returned_note = (
+                    f' Poured back {returned_total:.2f}L.'
+                    if returned_total > 0.0001 else ''
+                )
                 flash(
-                    f'{fuel_type.name} meter segment saved for {sale_day}: {segment_liters:.2f}L '
-                    f'@ PKR {rate:,.2f} (PKR {amount:,.2f}). '
-                    f'Day total {day_liters_after:.2f}L. Inventory adjusted by {stock_delta:.2f}L.',
+                    f'{fuel_type.name} meter segment saved for {sale_day}: '
+                    f'meter {segment_liters:.2f}L, sale {sale_liters_total:.2f}L '
+                    f'@ PKR {rate:,.2f} (PKR {amount:,.2f}).{returned_note} '
+                    f'Day sale {day_liters_after:.2f}L. Inventory adjusted by {stock_delta:.2f}L.',
                     'success'
                 )
             except ValueError as e:
@@ -535,8 +574,18 @@ def index():
 
             liters = closing - opening
             if liters <= 0:
-                flash('Liters sold must be greater than zero.', 'danger')
+                flash('Meter liters must be greater than zero.', 'danger')
                 return _sales_redirect()
+            try:
+                returned = _poured_back_liters(
+                    request.form.get('liters_returned'),
+                    'This reading',
+                    liters,
+                )
+            except ValueError as e:
+                flash(str(e), 'danger')
+                return _sales_redirect()
+            sale_liters = liters - returned
 
             inventory = apply_agency_filter(
                 Inventory.query.filter_by(fuel_type_id=reading.fuel_type_id),
@@ -549,8 +598,21 @@ def index():
             old_date = reading.reading_date
             chain = _linked_meter_chain(reading, opening, closing)
             stock_delta = 0.0
-            for row, new_open, new_close in chain:
-                stock_delta += (new_close - new_open) - float(row.liters_sold or 0)
+            chain_sale = []
+            for index, (row, new_open, new_close) in enumerate(chain):
+                gap = new_close - new_open
+                row_returned = returned if index == 0 else float(row.liters_returned or 0)
+                if row_returned - gap > 0.0001:
+                    name = row.machine.name if row.machine else 'A later reading'
+                    flash(
+                        f'{name}: poured-back liters ({row_returned:.3f}) '
+                        f'cannot be more than the meter liters ({gap:.3f}).',
+                        'danger',
+                    )
+                    return _sales_redirect()
+                new_sale = gap - row_returned
+                chain_sale.append(new_sale)
+                stock_delta += new_sale - float(row.liters_sold or 0)
             available = float(inventory.current_stock_liters or 0)
             if stock_delta > available + 0.0001:
                 flash(
@@ -564,7 +626,7 @@ def index():
             try:
                 for index, (row, new_open, new_close) in enumerate(chain):
                     old_liters = float(row.liters_sold or 0)
-                    new_liters = new_close - new_open
+                    new_liters = chain_sale[index]
                     touched_days.add(row.reading_date)
                     row.opening_reading = new_open
                     row.closing_reading = new_close
@@ -572,6 +634,7 @@ def index():
                     row.closed_by = current_user.id
                     row.closed_at = datetime.utcnow()
                     if index == 0:
+                        row.liters_returned = returned
                         row.sale_rate = rate
                         row.reading_date = sale_day
                         touched_days.add(sale_day)
@@ -601,9 +664,14 @@ def index():
             fuel_name = reading.fuel_type.name if reading.fuel_type else 'Fuel'
             linked = len(chain) - 1
             linked_note = f' {linked} later meter reading{"s" if linked != 1 else ""} moved with it.' if linked else ''
+            returned_note = (
+                f' Poured back {returned:.2f} L.'
+                if returned > 0.0001 else ''
+            )
             flash(
-                f'{fuel_name} meter sale updated for {sale_day}: {liters:.2f} L '
-                f'@ PKR {rate:,.2f} (PKR {liters * rate:,.2f}). '
+                f'{fuel_name} meter sale updated for {sale_day}: '
+                f'meter {liters:.2f} L, sale {sale_liters:.2f} L '
+                f'@ PKR {rate:,.2f} (PKR {sale_liters * rate:,.2f}).{returned_note} '
                 f'Stock adjusted by {stock_delta:.2f} L.{linked_note}',
                 'success',
             )
@@ -1041,19 +1109,27 @@ def meters():
         fuel = 'all'
     rows = _load_meter_rows(start, end, search_q, '' if fuel == 'all' else fuel)
     total_liters = 0.0
+    total_returned = 0.0
     total_sale = 0.0
+    pour_rows = []
     for row in rows:
         liters = float(row.liters_sold or 0)
+        returned = float(row.liters_returned or 0)
         rate = float(row.sale_rate or 0)
         total_liters += liters
+        total_returned += returned
         total_sale += liters * rate
+        if returned > 0.0001:
+            pour_rows.append(row)
     page_rows, meter_pagination = paginate(rows, request.args.get('page', 1), 50)
     return render_template(
         'sales/meters.html',
         meter_rows=page_rows,
         meter_pagination=meter_pagination,
         total_liters=total_liters,
+        total_returned=total_returned,
         total_sale=total_sale,
+        pour_rows=pour_rows,
         period=period,
         start_date=start.isoformat(),
         end_date=end.isoformat(),
