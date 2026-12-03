@@ -23,6 +23,16 @@
 {% endblock %}
 
 {% block content %}
+{% macro vendor_balance(vendor) %}
+{% set bal = vendor.current_balance_payable | float %}
+{% if bal > 0 %}
+<span class="badge badge-custom badge-danger-custom">{{ vendor.current_balance_payable | money }}</span>
+{% elif bal < 0 %}
+<span class="badge badge-custom badge-success-custom">{{ vendor.current_balance_payable | money }}</span>
+{% else %}
+<span class="badge badge-custom badge-muted">{{ vendor.current_balance_payable | money }}</span>
+{% endif %}
+{% endmacro %}
 <header class="page-header mb-4">
     <div class="page-header-row">
         <div class="page-header-text">
@@ -61,7 +71,6 @@
     <div class="directory-cards d-md-none">
         {% if vendors %}
             {% for vendor in vendors %}
-            {% set has_payable = vendor.current_balance_payable > 0 %}
             <article class="directory-card">
                 <div class="directory-card-main">
                     <div class="user-avatar">{{ vendor.name[0] | upper }}</div>
@@ -77,11 +86,7 @@
                     </div>
                 </div>
                 <div class="directory-card-aside">
-                    {% if has_payable %}
-                    <span class="badge badge-custom badge-danger-custom">{{ vendor.current_balance_payable | money }}</span>
-                    {% else %}
-                    <span class="badge badge-custom badge-success-custom">Settled</span>
-                    {% endif %}
+                    {{ vendor_balance(vendor) }}
                     <div class="table-actions">
                         <a href="{{ url_for('vendors.ledger', vendor_id=vendor.id) }}" class="btn btn-sm btn-outline-primary border-0" title="Ledger">
                             <i class="bi bi-journal-text"></i>
@@ -118,14 +123,13 @@
                     <th>Contact</th>
                     <th>Phone</th>
                     <th>Address</th>
-                    <th>Total Payable</th>
+                    <th>Total Balance</th>
                     <th class="text-end">Actions</th>
                 </tr>
             </thead>
             <tbody>
                 {% if vendors %}
                     {% for vendor in vendors %}
-                    {% set has_payable = vendor.current_balance_payable > 0 %}
                     <tr>
                         <td>
                             <div class="d-flex align-items-center gap-2">
@@ -142,11 +146,7 @@
                         <td>{{ vendor.phone or '—' }}</td>
                         <td>{{ vendor.address or '—' }}</td>
                         <td>
-                            {% if has_payable %}
-                            <span class="badge badge-custom badge-danger-custom">{{ vendor.current_balance_payable | money }}</span>
-                            {% else %}
-                            <span class="badge badge-custom badge-success-custom">Settled</span>
-                            {% endif %}
+                            {{ vendor_balance(vendor) }}
                         </td>
                         <td class="text-end">
                             <div class="table-actions btn-group gap-2">
