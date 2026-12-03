@@ -956,6 +956,19 @@ def ensure_stock_batch_schema():
             pass
         print(f'FIFO batch backfill skipped: {e}')
 
+    try:
+        from app.services.stock_batches import repair_ft_mobile_items
+        merged, layers = repair_ft_mobile_items()
+        if merged or layers:
+            db.session.commit()
+            print(f'FT Mobile Oil stock repaired ({merged} companies merged, {layers} FIFO layers).')
+    except Exception as e:
+        try:
+            db.session.rollback()
+        except Exception:
+            pass
+        print(f'FT Mobile Oil stock repair skipped: {e}')
+
 
 def ensure_item_price_log_schema():
     """Add effective_date to item_price_logs (SQLite + MySQL)."""

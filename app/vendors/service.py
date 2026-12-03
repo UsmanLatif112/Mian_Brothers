@@ -496,6 +496,9 @@ def apply_purchase_stock_delta(log, old_liters, old_qty, new_liters, new_qty):
 def _shop_item_for_log(log):
     if log.category == 'fuel':
         return None
+    if (log.category or '') == 'ft_mobile':
+        from app.services.stock_batches import find_ft_mobile_item
+        return find_ft_mobile_item(log.company or log.item_name)
     q = apply_agency_filter(
         OtherItem.query.filter_by(category=log.category or 'other', name=log.item_name),
         OtherItem,

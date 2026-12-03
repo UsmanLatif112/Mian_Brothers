@@ -31,6 +31,9 @@ from app.services.stock_batches import (
     sync_item_batches_to_stock,
     sync_fuel_batches_to_stock,
     quote_fuel_adjustment_cost,
+    FT_PRODUCT_NAME,
+    repair_ft_mobile_items,
+    find_ft_mobile_item,
 )
 from app.inventory.categories import (
     list_active_categories, category_payload, unique_category_key, slugify_category,
@@ -275,9 +278,14 @@ def index():
                 flash(f'Invalid liters value: {e}', 'danger')
                 return redirect(url_for('inventory.index'))
 
-            item_name = company
-            shop_item = _find_or_create_shop_item('ft_mobile', item_name, company, None)
+            # One stock line per company. The old lookup used the company as the
+            # item name, so it missed the existing FT Mobile Oil row.
+            repair_ft_mobile_items()
+            item_name = FT_PRODUCT_NAME
+            shop_item = find_ft_mobile_item(company)
             if shop_item:
+                shop_item.name = item_name
+                shop_item.company = company
                 shop_item.liters = float(shop_item.liters or 0) + liters_val
                 shop_item.vendor = vendor.name
                 shop_item.cost_price = cost_val
@@ -1343,7 +1351,7 @@ def batches():
         rem = sum(float(b.qty_remaining or 0) for b in rows)
         value = sum(float(b.qty_remaining or 0) * float(b.unit_cost or 0) for b in rows)
         shop_sections.append({
-            'label': item.name,
+            'label': item.display_name(),
             'remaining': rem,
             'value': value,
             'batches': rows,

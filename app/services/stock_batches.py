@@ -486,6 +486,119 @@ def backfill_batches_from_purchases():
     return created
 
 
+FT_PRODUCT_NAME = 'FT Mobile Oil'
+
+
+def company_key(value):
+    return ' '.join(str(value or '').strip().lower().split())
+
+
+def ft_item_company_key(item):
+    """Company that identifies one FT Mobile Oil stock row."""
+    key = company_key(getattr(item, 'company', None))
+    if key:
+        return key
+    name_key = company_key(getattr(item, 'name', None))
+    if name_key and name_key != company_key(FT_PRODUCT_NAME):
+        return name_key
+    return ''
+
+
+def find_ft_mobile_item(company):
+    """Existing FT row for this company. Same company is one stock line."""
+    key = company_key(company)
+    if not key:
+        return None
+    rows = apply_agency_filter(
+        OtherItem.query.filter_by(category='ft_mobile'), OtherItem
+    ).order_by(OtherItem.id.asc()).all()
+    for item in rows:
+        if ft_item_company_key(item) == key:
+            return item
+    return None
+
+
+def _attach_missing_ft_layer(item):
+    """Give on-hand FT liters a FIFO layer when a purchase never created one."""
+    target = float(item.liters or 0)
+    batches = StockBatch.query.filter_by(other_item_id=item.id).all()
+    remaining = sum(float(b.qty_remaining or 0) for b in batches)
+    if abs(remaining - target) < 0.0005:
+        return False
+    if batches:
+        sync_item_batches_to_stock(item)
+        return True
+    if target <= 0.0005:
+        return False
+    db.session.add(StockBatch(
+        agency_id=item.agency_id,
+        other_item_id=item.id,
+        purchase_log_id=None,
+        qty_received=target,
+        qty_remaining=target,
+        unit_cost=float(item.cost_price or 0),
+        received_at=item.updated_at or datetime.utcnow(),
+    ))
+    db.session.flush()
+    return True
+
+
+def _merge_ft_rows(keeper, extras):
+    """Fold duplicate FT rows for one company into the oldest row."""
+    from app.models import CreditSale, ItemPriceLog
+    from app.vendors.service import is_opening_vendor_name
+
+    newest = max([keeper, *extras], key=lambda row: (row.updated_at or datetime.min, row.id or 0))
+    for extra in extras:
+        for sale in CreditSale.query.filter_by(other_item_id=extra.id).all():
+            sale.other_item_id = keeper.id
+        for price in ItemPriceLog.query.filter_by(other_item_id=extra.id).all():
+            price.other_item_id = keeper.id
+        for batch in StockBatch.query.filter_by(other_item_id=extra.id).all():
+            batch.other_item_id = keeper.id
+        keeper.liters = float(keeper.liters or 0) + float(extra.liters or 0)
+        db.session.flush()
+        db.session.delete(extra)
+    keeper.name = FT_PRODUCT_NAME
+    keeper.quantity = 0
+    keeper.stock_unit = 'liters'
+    keeper.cost_price = newest.cost_price
+    keeper.sale_price = newest.sale_price
+    if newest.company and not keeper.company:
+        keeper.company = newest.company
+    if newest.vendor and not is_opening_vendor_name(newest.vendor):
+        keeper.vendor = newest.vendor
+    db.session.flush()
+
+
+def repair_ft_mobile_items():
+    """
+    One FT stock row per company, with a FIFO layer for liters still on hand.
+    Safe to run more than once.
+    """
+    items = OtherItem.query.filter_by(category='ft_mobile').order_by(OtherItem.id.asc()).all()
+    groups = {}
+    for item in items:
+        groups.setdefault((item.agency_id, ft_item_company_key(item)), []).append(item)
+
+    merged = 0
+    layers = 0
+    for rows in groups.values():
+        for item in rows:
+            if _attach_missing_ft_layer(item):
+                layers += 1
+        keeper = rows[0]
+        if len(rows) > 1:
+            _merge_ft_rows(keeper, rows[1:])
+            merged += 1
+        elif (keeper.name or '') != FT_PRODUCT_NAME:
+            keeper.name = FT_PRODUCT_NAME
+        keeper.quantity = 0
+        keeper.stock_unit = 'liters'
+    db.session.flush()
+    return merged, layers
+
+
 def _trim_batches_to_stock(fuel_type_id=None, other_item_id=None, target=0.0):
     """Keep oldest remaining totaling `target`; zero out newer excess."""
     q = StockBatch.query
