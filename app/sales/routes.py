@@ -374,14 +374,22 @@ def index():
                         )
 
                     liters = closing - opening
-                    if liters <= 0:
-                        continue
-                    returned = _poured_back_liters(
-                        request.form.get(f'returned_{machine.id}'),
-                        machine.name,
-                        liters,
-                    )
-                    sale_liters = liters - returned
+                    # Same reading (no movement) is a real zero sale, kept so a
+                    # second entry can be recorded without a greater-than-zero error.
+                    if liters > 0:
+                        returned = _poured_back_liters(
+                            request.form.get(f'returned_{machine.id}'),
+                            machine.name,
+                            liters,
+                        )
+                        sale_liters = liters - returned
+                    else:
+                        returned = _poured_back_liters(
+                            request.form.get(f'returned_{machine.id}'),
+                            machine.name,
+                            0.0,
+                        )
+                        sale_liters = 0.0
                     segment_liters += liters
                     machine_sales.append({
                         'machine': machine,
@@ -391,9 +399,6 @@ def index():
                         'returned': returned,
                         'sale_liters': sale_liters,
                     })
-
-                if segment_liters <= 0:
-                    raise ValueError('Total liters sold must be greater than zero.')
 
                 inventory = Inventory.query.filter_by(fuel_type_id=fuel_type.id).first()
                 if not inventory:
@@ -573,9 +578,6 @@ def index():
                 return _sales_redirect()
 
             liters = closing - opening
-            if liters <= 0:
-                flash('Meter liters must be greater than zero.', 'danger')
-                return _sales_redirect()
             try:
                 returned = _poured_back_liters(
                     request.form.get('liters_returned'),
