@@ -358,6 +358,54 @@ def _qty_after(product, from_day):
     return stock_in - sold
 
 
+def purchase_edits_by_day(product, start, end):
+    """Purchase rows for each day, so the log can change paid/unpaid and price."""
+    from app.vendors.service import purchase_log_payment_status
+
+    if not product:
+        return {}
+    if product['kind'] == 'fuel':
+        start_dt, end_dt = _dt_bounds(start, end)
+        logs = apply_agency_filter(
+            ItemPurchaseLog.query.filter(
+                ItemPurchaseLog.fuel_type_id == product['id'],
+                ItemPurchaseLog.category == 'fuel',
+                ItemPurchaseLog.entry_date >= start_dt,
+                ItemPurchaseLog.entry_date <= end_dt,
+            ),
+            ItemPurchaseLog,
+        ).order_by(ItemPurchaseLog.entry_date.asc(), ItemPurchaseLog.id.asc()).all()
+        tracks_liters = True
+    else:
+        item = product.get('item') or OtherItem.query.get(product['id'])
+        logs = _item_purchase_logs(item, start, end) if item else []
+        logs.sort(key=lambda row: (row.entry_date or datetime.min, row.id or 0))
+        tracks_liters = bool(item and item.tracks_liters())
+
+    by_day = defaultdict(list)
+    for log in logs:
+        day = _as_date(log.entry_date)
+        if day is None:
+            continue
+        liters = '' if log.liters is None else float(log.liters or 0)
+        quantity = '' if log.quantity is None else int(log.quantity or 0)
+        by_day[day].append({
+            'id': log.id,
+            'vendor': log.vendor or '',
+            'vendor_id': log.vendor_id or '',
+            'cost': float(log.cost_price or 0),
+            'sale': float(log.sale_price or 0),
+            'liters': liters,
+            'quantity': quantity,
+            'payment': purchase_log_payment_status(log),
+            'date': day.isoformat(),
+            'qty': _purchase_log_qty(log, tracks_liters),
+            'unit': product['unit'],
+            'is_liters': bool(tracks_liters or log.category in ('fuel', 'ft_mobile')),
+        })
+    return by_day
+
+
 def build_stock_log(product, start, end):
     """
     Daily rows for one product in [start, end].
@@ -373,6 +421,7 @@ def build_stock_log(product, start, end):
     opening = live - net_from_start
 
     purchases, opening_in, sales, credits = _movements_through(product, start, end)
+    edits_by_day = purchase_edits_by_day(product, start, end)
 
     rows = []
     running = opening
@@ -418,6 +467,7 @@ def build_stock_log(product, start, end):
                 credit_sale_amount=c['amount'],
                 opening_stock_in=o['qty'],
                 unit=product['unit'],
+                edits=edits_by_day.get(day) or [],
             ))
             totals['purchase_qty'] += p['qty']
             totals['sale_qty'] += s['qty']

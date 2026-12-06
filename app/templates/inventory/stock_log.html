@@ -134,6 +134,7 @@
                     <th class="text-end">Purchase Amt</th>
                     <th class="text-end">Sale Amt</th>
                     <th class="text-end">Credit Sale</th>
+                    <th class="text-end">Edit</th>
                 </tr>
             </thead>
             <tbody>
@@ -159,11 +160,25 @@
                         <td class="text-end text-nowrap {% if row.credit_amount %}text-warning{% endif %}">
                             {% if row.credit_amount %}{{ row.credit_amount | money }}{% else %}—{% endif %}
                         </td>
+                        <td class="text-end">
+                            {% if row.edits %}
+                            <button type="button"
+                                    class="btn btn-sm btn-outline-secondary border-0 stock-log-edit-btn"
+                                    data-bs-toggle="modal"
+                                    data-bs-target="#stockLogEditModal"
+                                    data-date="{{ row.date }}"
+                                    data-name="{{ row.name|e }}"
+                                    data-edits="{{ row.edits|tojson|e }}"
+                                    title="Change paid / unpaid or price">
+                                <i class="bi bi-pencil-square"></i>
+                            </button>
+                            {% else %}—{% endif %}
+                        </td>
                     </tr>
                     {% endfor %}
                 {% else %}
                     <tr>
-                        <td colspan="9" class="text-center text-muted-custom py-4">
+                        <td colspan="10" class="text-center text-muted-custom py-4">
                             {% if not product %}Select petrol, diesel, or a shop product to view the log.{% else %}No stock movements in this period.{% endif %}
                         </td>
                     </tr>
@@ -180,6 +195,7 @@
                     <td class="text-end text-nowrap">{{ totals.purchase_amount | money }}</td>
                     <td class="text-end text-nowrap">{{ totals.sale_amount | money }}</td>
                     <td class="text-end text-nowrap text-warning">{{ totals.credit_amount | money }}</td>
+                    <td></td>
                 </tr>
             </tfoot>
             {% endif %}
@@ -193,4 +209,72 @@
     </div>
     {% endif %}
 </div>
+
+<div class="modal fade" id="stockLogEditModal" tabindex="-1" aria-labelledby="stockLogEditModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content">
+            <div class="modal-header border-0 pb-0">
+                <h5 class="modal-title fw-bold" id="stockLogEditModalLabel">Edit purchase</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body pt-3" id="stockLogEditList"></div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function (fn) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn, { once: true });
+    else fn();
+})(function () {
+    const list = document.getElementById('stockLogEditList');
+    const title = document.getElementById('stockLogEditModalLabel');
+    const editUrl = {{ url_for('purchasing.edit_purchase_log', log_id=0)|tojson }};
+    const backTo = {{ request.full_path|tojson }};
+    if (!list) return;
+
+    function esc(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[ch]));
+    }
+
+    function field(label, inner) {
+        return '<div class="col-md-6"><label class="form-label form-label-custom">' + label + '</label>' + inner + '</div>';
+    }
+
+    document.querySelectorAll('.stock-log-edit-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+            let edits = [];
+            try { edits = JSON.parse(btn.dataset.edits || '[]'); } catch (e) { edits = []; }
+            if (title) title.textContent = 'Edit ' + (btn.dataset.name || 'purchase') + ' · ' + (btn.dataset.date || '');
+            list.innerHTML = edits.map((row) => {
+                const action = String(editUrl).replace('/0/edit', '/' + encodeURIComponent(row.id) + '/edit');
+                const paid = row.payment === 'paid' ? 'selected' : '';
+                const unpaid = row.payment === 'paid' ? '' : 'selected';
+                const qtyField = row.is_liters
+                    ? field('Liters', '<input type="number" step="0.01" min="0" class="form-control form-control-custom" name="liters" value="' + esc(row.liters) + '">')
+                    : field('Quantity', '<input type="number" step="1" min="0" class="form-control form-control-custom" name="quantity" value="' + esc(row.quantity) + '">');
+                return ''
+                    + '<form method="POST" action="' + esc(action) + '" class="border rounded p-3 mb-3">'
+                    + '<input type="hidden" name="next" value="' + esc(backTo) + '">'
+                    + '<input type="hidden" name="vendor_id" value="' + esc(row.vendor_id) + '">'
+                    + '<input type="hidden" name="vendor" value="' + esc(row.vendor) + '">'
+                    + '<input type="hidden" name="entry_date" value="' + esc(row.date) + '">'
+                    + '<p class="fw-semibold mb-2">' + esc(row.vendor || 'Purchase') + ' · ' + Number(row.qty || 0).toFixed(2) + ' ' + esc(row.unit) + '</p>'
+                    + '<div class="row g-3">'
+                    + field('Payment', '<select class="form-select form-control-custom" name="payment_status"><option value="unpaid" ' + unpaid + '>Unpaid</option><option value="paid" ' + paid + '>Paid</option></select>')
+                    + field('Cost price', '<input type="number" step="0.01" min="0" class="form-control form-control-custom" name="cost_price" value="' + Number(row.cost || 0).toFixed(2) + '" required>')
+                    + field('Sale price', '<input type="number" step="0.01" min="0" class="form-control form-control-custom" name="sale_price" value="' + Number(row.sale || 0).toFixed(2) + '">')
+                    + qtyField
+                    + '</div>'
+                    + '<div class="text-end mt-3"><button type="submit" class="btn btn-primary-custom">Save</button></div>'
+                    + '</form>';
+            }).join('') || '<p class="text-muted-custom mb-0">No purchase on this row.</p>';
+        });
+    });
+});
+</script>
 {% endblock %}

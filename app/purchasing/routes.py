@@ -185,10 +185,11 @@ def edit_purchase_log(log_id):
     vendor_name = (request.form.get('vendor') or log.vendor or '').strip() or None
     payment_status = normalize_purchase_payment_status(request.form.get('payment_status'))
     entry_day = parse_form_date(request.form.get('entry_date'))
-    apply_purchase_stock_delta(log, old_liters, old_qty, new_liters, new_qty)
-
+    old_sale = float(log.sale_price or 0)
     log.cost_price = cost_val
     log.sale_price = sale_val
+    apply_purchase_stock_delta(log, old_liters, old_qty, new_liters, new_qty)
+
     log.entry_date = datetime_from_date(entry_day)
     log.liters = new_liters if (log.category in ('fuel', 'ft_mobile') or new_liters > 0) else log.liters
     if log.category not in ('fuel', 'ft_mobile'):
@@ -202,6 +203,38 @@ def edit_purchase_log(log_id):
         log.vendor = vendor_name
 
     sync_auto_payment_for_log(log, payment_status=payment_status, payment_date=log.entry_date)
+    if (
+        log.category == 'fuel'
+        and log.fuel_type_id
+        and abs(old_sale - float(sale_val)) > 0.02
+    ):
+        from app.models import FuelPrice
+        from app.pricing.service import (
+            fuel_price_window_end,
+            refresh_customers_and_till,
+            retarget_fuel_price,
+        )
+        entry_dt = log.entry_date
+        match = None
+        match_gap = None
+        for fp in apply_agency_filter(
+            FuelPrice.query.filter_by(fuel_type_id=log.fuel_type_id),
+            FuelPrice,
+        ).all():
+            if abs(float(fp.price_per_liter or 0) - old_sale) > 0.02:
+                continue
+            if fp.effective_date != entry_day:
+                continue
+            at = fp.effective_at or entry_dt
+            gap = abs((at - entry_dt).total_seconds()) if at and entry_dt else 0
+            if match is None or gap < match_gap:
+                match = fp
+                match_gap = gap
+        if match is not None:
+            end_day = fuel_price_window_end(match)
+            match.price_per_liter = sale_val
+            moved = retarget_fuel_price(match, old_sale, sale_val, entry_day, end_day)
+            refresh_customers_and_till(moved['customers'], moved['days'])
     db.session.flush()
     if log.vendor_id:
         vendor = Vendor.query.get(log.vendor_id)
@@ -209,6 +242,9 @@ def edit_purchase_log(log_id):
             recalculate_vendor_balance(vendor)
     db.session.commit()
     flash(f'Purchase log #{log.id} updated. Stock and vendor ledger recalculated.', 'success')
+    nxt = (request.form.get('next') or '').strip()
+    if nxt.startswith('/inventory/log') and not nxt.startswith('//') and '\\' not in nxt:
+        return redirect(nxt)
     return redirect(url_for('purchasing.index'))
 
 
