@@ -230,6 +230,11 @@
             </a>
             {% endif %}
             {% if is_super_admin or is_agency_admin %}
+            <a class="sidebar-link {% if request.blueprint == 'settings' %}active{% endif %}" href="{{ url_for('settings.index') }}" data-search-label="Settings">
+                <i class="bi bi-gear"></i><span>Settings</span>
+            </a>
+            {% endif %}
+            {% if is_super_admin or is_agency_admin %}
             <a class="sidebar-link {% if request.blueprint == 'backup' %}active{% endif %}" href="{{ url_for('backup.index') }}" data-search-label="Backup">
                 <i class="bi bi-cloud-arrow-up"></i><span>Backup</span>
             </a>

@@ -271,6 +271,7 @@ def create_app():
     from app.journal import journal_bp
     from app.receipts import receipts_bp
     from app.dip import dip_bp
+    from app.settings import settings_bp
     
     app.register_blueprint(auth_bp, url_prefix='/auth')
     app.register_blueprint(dashboard_bp, url_prefix='/dashboard')
@@ -286,6 +287,7 @@ def create_app():
     app.register_blueprint(backup_bp, url_prefix='/backup')
     app.register_blueprint(receipts_bp, url_prefix='/receipts')
     app.register_blueprint(dip_bp, url_prefix='/dip')
+    app.register_blueprint(settings_bp, url_prefix='/settings')
 
     @app.before_request
     def _recover_db_session():
