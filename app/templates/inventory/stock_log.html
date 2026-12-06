@@ -209,9 +209,11 @@
     </div>
     {% endif %}
 </div>
+{% endblock %}
 
+{% block modals %}
 <div class="modal fade" id="stockLogEditModal" tabindex="-1" aria-labelledby="stockLogEditModalLabel" aria-hidden="true">
-    <div class="modal-dialog modal-dialog-centered modal-lg">
+    <div class="modal-dialog modal-dialog-centered modal-lg modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header border-0 pb-0">
                 <h5 class="modal-title fw-bold" id="stockLogEditModalLabel">Edit purchase</h5>
@@ -221,6 +223,55 @@
         </div>
     </div>
 </div>
+<template id="stockLogEditTemplate">
+    <form method="POST" action="" class="border rounded p-3 mb-3">
+        <input type="hidden" name="next" value="">
+        <input type="hidden" name="vendor" value="">
+        <input type="hidden" name="entry_date" value="">
+        <p class="fw-semibold mb-3 edit-purchase-heading"></p>
+        <div class="row g-3">
+            <div class="col-md-6">
+                <label class="form-label form-label-custom">Vendor</label>
+                <select class="form-select form-control-custom" name="vendor_id">
+                    <option value="">Select vendor</option>
+                    {% for v in vendors %}
+                    <option value="{{ v.id }}">{{ v.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label form-label-custom">Company</label>
+                <input type="text" class="form-control form-control-custom" name="company" placeholder="Company">
+            </div>
+            <div class="col-md-6">
+                <label class="form-label form-label-custom">Payment</label>
+                <select class="form-select form-control-custom" name="payment_status">
+                    <option value="unpaid">Unpaid</option>
+                    <option value="paid">Paid</option>
+                </select>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label form-label-custom">Cost price</label>
+                <input type="number" step="0.01" min="0" class="form-control form-control-custom" name="cost_price" required>
+            </div>
+            <div class="col-md-6">
+                <label class="form-label form-label-custom">Sale price</label>
+                <input type="number" step="0.01" min="0" class="form-control form-control-custom" name="sale_price">
+            </div>
+            <div class="col-md-6" data-qty>
+                <label class="form-label form-label-custom">Quantity</label>
+                <input type="number" step="1" min="0" class="form-control form-control-custom" name="quantity">
+            </div>
+            <div class="col-md-6" data-liters>
+                <label class="form-label form-label-custom">Liters</label>
+                <input type="number" step="0.01" min="0" class="form-control form-control-custom" name="liters">
+            </div>
+        </div>
+        <div class="text-end mt-3">
+            <button type="submit" class="btn btn-primary-custom">Save</button>
+        </div>
+    </form>
+</template>
 {% endblock %}
 
 {% block scripts %}
@@ -231,48 +282,49 @@
 })(function () {
     const list = document.getElementById('stockLogEditList');
     const title = document.getElementById('stockLogEditModalLabel');
+    const tpl = document.getElementById('stockLogEditTemplate');
     const editUrl = {{ url_for('purchasing.edit_purchase_log', log_id=0)|tojson }};
     const backTo = {{ request.full_path|tojson }};
-    if (!list) return;
-
-    function esc(value) {
-        return String(value == null ? '' : value).replace(/[&<>"']/g, (ch) => ({
-            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-        }[ch]));
-    }
-
-    function field(label, inner) {
-        return '<div class="col-md-6"><label class="form-label form-label-custom">' + label + '</label>' + inner + '</div>';
-    }
+    if (!list || !tpl) return;
 
     document.querySelectorAll('.stock-log-edit-btn').forEach((btn) => {
         btn.addEventListener('click', () => {
             let edits = [];
-            try { edits = JSON.parse(btn.dataset.edits || '[]'); } catch (e) { edits = []; }
+            try { edits = JSON.parse(btn.getAttribute('data-edits') || '[]'); } catch (e) { edits = []; }
             if (title) title.textContent = 'Edit ' + (btn.dataset.name || 'purchase') + ' · ' + (btn.dataset.date || '');
-            list.innerHTML = edits.map((row) => {
-                const action = String(editUrl).replace('/0/edit', '/' + encodeURIComponent(row.id) + '/edit');
-                const paid = row.payment === 'paid' ? 'selected' : '';
-                const unpaid = row.payment === 'paid' ? '' : 'selected';
-                const qtyField = row.is_liters
-                    ? field('Liters', '<input type="number" step="0.01" min="0" class="form-control form-control-custom" name="liters" value="' + esc(row.liters) + '">')
-                    : field('Quantity', '<input type="number" step="1" min="0" class="form-control form-control-custom" name="quantity" value="' + esc(row.quantity) + '">');
-                return ''
-                    + '<form method="POST" action="' + esc(action) + '" class="border rounded p-3 mb-3">'
-                    + '<input type="hidden" name="next" value="' + esc(backTo) + '">'
-                    + '<input type="hidden" name="vendor_id" value="' + esc(row.vendor_id) + '">'
-                    + '<input type="hidden" name="vendor" value="' + esc(row.vendor) + '">'
-                    + '<input type="hidden" name="entry_date" value="' + esc(row.date) + '">'
-                    + '<p class="fw-semibold mb-2">' + esc(row.vendor || 'Purchase') + ' · ' + Number(row.qty || 0).toFixed(2) + ' ' + esc(row.unit) + '</p>'
-                    + '<div class="row g-3">'
-                    + field('Payment', '<select class="form-select form-control-custom" name="payment_status"><option value="unpaid" ' + unpaid + '>Unpaid</option><option value="paid" ' + paid + '>Paid</option></select>')
-                    + field('Cost price', '<input type="number" step="0.01" min="0" class="form-control form-control-custom" name="cost_price" value="' + Number(row.cost || 0).toFixed(2) + '" required>')
-                    + field('Sale price', '<input type="number" step="0.01" min="0" class="form-control form-control-custom" name="sale_price" value="' + Number(row.sale || 0).toFixed(2) + '">')
-                    + qtyField
-                    + '</div>'
-                    + '<div class="text-end mt-3"><button type="submit" class="btn btn-primary-custom">Save</button></div>'
-                    + '</form>';
-            }).join('') || '<p class="text-muted-custom mb-0">No purchase on this row.</p>';
+            list.replaceChildren();
+            if (!edits.length) {
+                const note = document.createElement('p');
+                note.className = 'text-muted-custom mb-0';
+                note.textContent = 'No purchase on this row.';
+                list.appendChild(note);
+                return;
+            }
+            edits.forEach((row) => {
+                const form = tpl.content.querySelector('form').cloneNode(true);
+                form.action = String(editUrl).replace('/0/edit', '/' + encodeURIComponent(row.id) + '/edit');
+                form.querySelector('[name="next"]').value = backTo;
+                form.querySelector('[name="entry_date"]').value = row.date || '';
+                form.querySelector('[name="company"]').value = row.company || '';
+                form.querySelector('[name="cost_price"]').value = Number(row.cost || 0).toFixed(2);
+                form.querySelector('[name="sale_price"]').value = Number(row.sale || 0).toFixed(2);
+                form.querySelector('[name="payment_status"]').value = row.payment === 'paid' ? 'paid' : 'unpaid';
+                const vendorSel = form.querySelector('[name="vendor_id"]');
+                if (row.vendor_id) vendorSel.value = String(row.vendor_id);
+                const heading = form.querySelector('.edit-purchase-heading');
+                heading.textContent = (row.vendor || 'Purchase') + ' · ' + Number(row.qty || 0).toFixed(2) + ' ' + (row.unit || '');
+                if (row.is_liters) form.querySelector('[data-qty]').remove();
+                else form.querySelector('[data-liters]').remove();
+                const qtyInput = form.querySelector('[name="quantity"]');
+                const literInput = form.querySelector('[name="liters"]');
+                if (qtyInput) qtyInput.value = row.quantity === '' || row.quantity == null ? '' : row.quantity;
+                if (literInput) literInput.value = row.liters === '' || row.liters == null ? '' : row.liters;
+                form.addEventListener('submit', () => {
+                    const opt = vendorSel.options[vendorSel.selectedIndex];
+                    form.querySelector('[name="vendor"]').value = opt && opt.value ? opt.textContent.trim() : (row.vendor || '');
+                });
+                list.appendChild(form);
+            });
         });
     });
 });

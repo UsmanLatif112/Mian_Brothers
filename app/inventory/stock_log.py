@@ -393,6 +393,7 @@ def purchase_edits_by_day(product, start, end):
             'id': log.id,
             'vendor': log.vendor or '',
             'vendor_id': log.vendor_id or '',
+            'company': log.company or '',
             'cost': float(log.cost_price or 0),
             'sale': float(log.sale_price or 0),
             'liters': liters,

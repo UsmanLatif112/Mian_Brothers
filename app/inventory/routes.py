@@ -1317,6 +1317,7 @@ def stock_log():
         start_date=start.isoformat(),
         end_date=end.isoformat(),
         period_choices=period_choices,
+        vendors=apply_agency_filter(Vendor.query, Vendor).order_by(Vendor.name.asc()).all(),
     )
 
 

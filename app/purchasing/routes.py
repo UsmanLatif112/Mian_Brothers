@@ -186,6 +186,8 @@ def edit_purchase_log(log_id):
     payment_status = normalize_purchase_payment_status(request.form.get('payment_status'))
     entry_day = parse_form_date(request.form.get('entry_date'))
     old_sale = float(log.sale_price or 0)
+    old_vendor_id = log.vendor_id
+    log.company = (request.form.get('company') or '').strip() or None
     log.cost_price = cost_val
     log.sale_price = sale_val
     apply_purchase_stock_delta(log, old_liters, old_qty, new_liters, new_qty)
@@ -235,9 +237,20 @@ def edit_purchase_log(log_id):
             match.price_per_liter = sale_val
             moved = retarget_fuel_price(match, old_sale, sale_val, entry_day, end_day)
             refresh_customers_and_till(moved['customers'], moved['days'])
+    from app.models import OtherItem, StockBatch
+    batch = StockBatch.query.filter_by(purchase_log_id=log.id).first()
+    if batch is not None and batch.other_item_id:
+        item = db.session.get(OtherItem, batch.other_item_id)
+        if item is not None:
+            item.company = log.company
+            item.cost_price = cost_val
+            item.sale_price = sale_val
+            if log.vendor:
+                item.vendor = log.vendor
     db.session.flush()
-    if log.vendor_id:
-        vendor = Vendor.query.get(log.vendor_id)
+    touched_vendors = {vid for vid in (old_vendor_id, log.vendor_id) if vid}
+    for vid in touched_vendors:
+        vendor = Vendor.query.get(vid)
         if vendor:
             recalculate_vendor_balance(vendor)
     db.session.commit()
