@@ -168,7 +168,7 @@
                                     data-bs-target="#stockLogEditModal"
                                     data-date="{{ row.date }}"
                                     data-name="{{ row.name|e }}"
-                                    data-edits="{{ row.edits|tojson|e }}"
+                                    data-edits='{{ row.edits|tojson }}'
                                     title="Change paid / unpaid or price">
                                 <i class="bi bi-pencil-square"></i>
                             </button>
