@@ -165,19 +165,25 @@ def listing_rows(agency_id):
     rows = []
     for day in reversed(days):
         amount_by_fuel = defaultdict(float)
+        liters_by_fuel = defaultdict(float)
         for reading in meters_by_day.get(day, []):
             liters = float(reading.liters_sold or 0)
             stored = reading.sale_rate
             rate = float(stored) if stored is not None else rate_as_of(reading.fuel_type_id, reading.reading_date)
             amount_by_fuel[reading.fuel_type_id] += liters * rate
+            liters_by_fuel[reading.fuel_type_id] += liters
         petrol_sale = diesel_sale = 0.0
+        petrol_liters = diesel_liters = 0.0
         for fuel in fuels:
             amount = amount_by_fuel.get(fuel.id, 0.0)
+            liters = liters_by_fuel.get(fuel.id, 0.0)
             name = (fuel.name or '').lower()
             if 'petrol' in name:
                 petrol_sale += amount
+                petrol_liters += liters
             elif 'diesel' in name:
                 diesel_sale += amount
+                diesel_liters += liters
 
         other_cash = 0.0
         petrol_credit = diesel_credit = 0.0
@@ -244,8 +250,8 @@ def listing_rows(agency_id):
             'day': day,
             'iso': day.isoformat(),
             'label': day.strftime('%d %b %Y').lstrip('0'),
-            'diesel_sale': diesel_cash + diesel_credit,
-            'petrol_sale': petrol_cash + petrol_credit,
+            'diesel_liters': diesel_liters,
+            'petrol_liters': petrol_liters,
             'expense_total': expense_total,
             'cash_in_hand': cash_in_hand,
             'previous': previous,
@@ -526,6 +532,66 @@ def _wipe_meter(reading):
     return True
 
 
+def _sync_till(agency_id, day):
+    """Rebuild this day's remaining from the rows still dated here.
+
+    The opening previous stays. That figure came from the day before.
+    """
+    from types import SimpleNamespace
+    from app.models import FuelType, FuelPrice
+    from app.utils import compute_period_stats
+
+    till = DailyTillBalance.query.filter_by(agency_id=agency_id, balance_date=day).first()
+    if till is None:
+        return
+    old_remaining = float(till.remaining_balance or 0)
+    models = SimpleNamespace(
+        MeterReading=MeterReading,
+        FuelType=FuelType,
+        FuelPrice=FuelPrice,
+        CreditSale=CreditSale,
+        Expense=Expense,
+        Payment=Payment,
+        DailyCashCount=DailyCashCount,
+        Customer=Customer,
+    )
+    stats = compute_period_stats(day, day, models, include_opening_credit=False)
+    till.remaining_balance = float(stats.get('remaining_balance') or 0)
+    nxt = DailyTillBalance.query.filter_by(
+        agency_id=agency_id,
+        balance_date=day + timedelta(days=1),
+    ).first()
+    if nxt is not None and abs(float(nxt.previous_balance or 0) - old_remaining) <= 0.05:
+        nxt.previous_balance = float(till.remaining_balance or 0)
+
+
+def _drop_reverted_till(agency_id, day):
+    """Remove this day's till row without moving the previous day's opening.
+
+    The next day, if it was carrying this remaining, opens from the day before.
+    """
+    till = DailyTillBalance.query.filter_by(agency_id=agency_id, balance_date=day).first()
+    if till is None:
+        return
+    old_remaining = float(till.remaining_balance or 0)
+    prior = (
+        DailyTillBalance.query.filter(
+            DailyTillBalance.agency_id == agency_id,
+            DailyTillBalance.balance_date < day,
+        )
+        .order_by(DailyTillBalance.balance_date.desc())
+        .first()
+    )
+    carry = float(prior.remaining_balance or 0) if prior else 0.0
+    nxt = DailyTillBalance.query.filter_by(
+        agency_id=agency_id,
+        balance_date=day + timedelta(days=1),
+    ).first()
+    if nxt is not None and abs(float(nxt.previous_balance or 0) - old_remaining) <= 0.05:
+        nxt.previous_balance = carry
+    db.session.delete(till)
+
+
 def _meters_for_day(agency_id, day):
     """Readings dated that day, plus readings saved that day onto another date."""
     found = {}
@@ -666,6 +732,7 @@ def revert_day(agency_id, day):
     kept_prices = 0
     customer_ids = set()
     vendor_ids = set()
+    affected_dates = set()
 
     for exp in list(_created_on(Expense, agency_id, day)) + list(_dated_on(
         Expense, Expense.expense_date, agency_id, day, is_date=True,
@@ -676,8 +743,11 @@ def revert_day(agency_id, day):
             customer_ids.add(exp.settle_customer_id)
         if exp.settle_vendor_id:
             vendor_ids.add(exp.settle_vendor_id)
+        business = exp.expense_date
         delete_expense(exp)
         removed += 1
+        if business and business != day:
+            affected_dates.add(business)
 
     for cs in list(_created_on(CreditSale, agency_id, day)):
         if db.session.get(CreditSale, cs.id) is None:
@@ -685,8 +755,11 @@ def revert_day(agency_id, day):
         if cs.customer_id:
             customer_ids.add(cs.customer_id)
         _detach_expense_sale(cs)
+        business = cs.sale_date
         delete_credit_sale(cs)
         removed += 1
+        if business and business != day:
+            affected_dates.add(business)
     for cs in list(_dated_on(CreditSale, CreditSale.sale_date, agency_id, day, is_date=True)):
         if db.session.get(CreditSale, cs.id) is None:
             continue
@@ -699,8 +772,11 @@ def revert_day(agency_id, day):
     # Meters before purchases so a purchase reversal cannot floor the tank at 0.
     # closed_at catches a reading saved that day with the date set to another day.
     for reading in _meters_for_day(agency_id, day):
+        business_date = reading.reading_date
         if _wipe_meter(reading):
             removed += 1
+            if business_date and business_date != day:
+                affected_dates.add(business_date)
     db.session.flush()
 
     for log in list(_dated_on(ItemPurchaseLog, ItemPurchaseLog.entry_date, agency_id, day)):
@@ -735,11 +811,6 @@ def revert_day(agency_id, day):
         db.session.delete(row)
         removed += 1
     for row in list(_dated_on(
-        DailyTillBalance, DailyTillBalance.balance_date, agency_id, day, is_date=True,
-    )):
-        db.session.delete(row)
-        removed += 1
-    for row in list(_dated_on(
         DailyFuelStock, DailyFuelStock.stock_date, agency_id, day, is_date=True,
     )):
         db.session.delete(row)
@@ -759,7 +830,13 @@ def revert_day(agency_id, day):
     db.session.flush()
 
     loss_delta = {}
-    for loss in list(_created_on(InventoryLoss, agency_id, day)):
+    seen_losses = set()
+    for loss in list(_created_on(InventoryLoss, agency_id, day)) + list(_dated_on(
+        InventoryLoss, InventoryLoss.entry_date, agency_id, day, is_date=True,
+    )):
+        if loss.id in seen_losses or db.session.get(InventoryLoss, loss.id) is None:
+            continue
+        seen_losses.add(loss.id)
         loss_delta[loss.fuel_type_id] = loss_delta.get(loss.fuel_type_id, 0.0) + float(loss.loss_liters or 0)
         db.session.delete(loss)
         removed += 1
@@ -772,28 +849,31 @@ def revert_day(agency_id, day):
     db.session.flush()
 
     for row in list(_created_on(StockBatchConsumption, agency_id, day)):
+        if db.session.get(StockBatchConsumption, row.id) is None:
+            continue
         source_alive = False
         if row.source_type == SOURCE_METER:
             source_alive = db.session.get(MeterReading, row.source_id) is not None
         elif row.source_type == SOURCE_CREDIT:
             source_alive = db.session.get(CreditSale, row.source_id) is not None
-        if source_alive:
-            continue
-        batch = db.session.get(StockBatch, row.stock_batch_id)
-        if batch is not None:
-            restored = float(batch.qty_remaining or 0) + float(row.qty_consumed or 0)
-            received = float(batch.qty_received or 0)
-            batch.qty_remaining = restored if received <= 0 else min(restored, received)
+        if not source_alive:
+            batch = db.session.get(StockBatch, row.stock_batch_id)
+            if batch is not None:
+                restored = float(batch.qty_remaining or 0) + float(row.qty_consumed or 0)
+                received = float(batch.qty_received or 0)
+                batch.qty_remaining = restored if received <= 0 else min(restored, received)
         db.session.delete(row)
         removed += 1
     db.session.flush()
 
     for batch in list(_created_on(StockBatch, agency_id, day)):
-        if pkt_date(batch.received_at) != day:
+        if db.session.get(StockBatch, batch.id) is None:
             continue
-        if batch.purchase_log_id and db.session.get(ItemPurchaseLog, batch.purchase_log_id):
-            continue
-        rem = float(batch.qty_remaining or 0)
+        purchase_left = (
+            batch.purchase_log_id
+            and db.session.get(ItemPurchaseLog, batch.purchase_log_id) is not None
+        )
+        rem = float(batch.qty_remaining or 0) if purchase_left else 0.0
         if rem > 0 and batch.fuel_type_id:
             inv = _inventory(agency_id, batch.fuel_type_id)
             if inv is not None:
@@ -822,17 +902,7 @@ def revert_day(agency_id, day):
 
     start, end = pkt_bounds(day)
     for price in list(_created_on(FuelPrice, agency_id, day)):
-        earlier = FuelPrice.query.filter(
-            FuelPrice.agency_id == agency_id,
-            FuelPrice.fuel_type_id == price.fuel_type_id,
-            FuelPrice.id != price.id,
-            db.or_(
-                FuelPrice.created_at < start,
-                FuelPrice.effective_date < day,
-            ),
-        ).first()
-        if earlier is None:
-            kept_prices += 1
+        if db.session.get(FuelPrice, price.id) is None:
             continue
         db.session.delete(price)
         removed += 1
@@ -855,6 +925,13 @@ def revert_day(agency_id, day):
 
     for customer in list(_created_on(Customer, agency_id, day)):
         customer_ids.discard(customer.id)
+        for pay in Payment.query.filter_by(customer_id=customer.id):
+            paid_on = _as_date(pay.payment_date)
+            if paid_on and paid_on != day:
+                affected_dates.add(paid_on)
+        for sale in CreditSale.query.filter_by(customer_id=customer.id):
+            if sale.sale_date and sale.sale_date != day:
+                affected_dates.add(sale.sale_date)
         removed += _wipe_customer(customer)
 
     for vendor in list(_created_on(Vendor, agency_id, day)):
@@ -909,5 +986,10 @@ def revert_day(agency_id, day):
         vendor = db.session.get(Vendor, vid)
         if vendor is not None:
             recalculate_vendor_balance(vendor)
+
+    db.session.flush()
+    for business_date in affected_dates:
+        _sync_till(agency_id, business_date)
+    _drop_reverted_till(agency_id, day)
 
     return {'removed': removed, 'kept_prices': kept_prices}
