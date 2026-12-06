@@ -99,6 +99,7 @@ def listing_rows(agency_id):
     days = activity_dates(agency_id)
     if not days:
         return []
+    open_days = revertable_days(agency_id, days)
 
     fuels = FuelType.query.filter(
         db.or_(FuelType.agency_id == agency_id, FuelType.agency_id.is_(None))
@@ -249,7 +250,7 @@ def listing_rows(agency_id):
             'cash_in_hand': cash_in_hand,
             'previous': previous,
             'total_cash_in_hand': cash_in_hand + previous - expense_cash,
-            'can_revert': day == days[-1],
+            'can_revert': day in open_days,
         })
     return rows
 
@@ -281,25 +282,105 @@ def _settle_method(row):
 
 
 def activity_dates(agency_id):
-    """Every day that has a saved row for this station, oldest first."""
+    """Every day that still has a row revert can remove, oldest first.
+
+    A customer, vendor, or machine added that day is included even when other
+    rows still point at them, because revert removes those rows too. A meter
+    saved that day is included even when its reading date is another day.
+    """
     days = set()
     for model in (
-        CreditSale, Expense, CashTaken, Customer, Vendor, FuelPrice, Machine,
-        ShopCategory, ItemPriceLog, StockBatch, StockBatchConsumption,
+        CreditSale, Expense, CashTaken, Customer, Vendor, Machine, ItemPriceLog,
         InventoryLoss, DipChart, BackupLog,
     ):
         days |= _created_dates(model, agency_id)
-    option_expr = _pkt_date_expr(ShopCategoryOption.created_at)
-    option_q = (
-        db.session.query(option_expr)
+    cons_day = _pkt_date_expr(StockBatchConsumption.created_at)
+    meter_alive = db.session.query(MeterReading.id).filter(
+        MeterReading.id == StockBatchConsumption.source_id,
+    ).exists()
+    credit_alive = db.session.query(CreditSale.id).filter(
+        CreditSale.id == StockBatchConsumption.source_id,
+    ).exists()
+    orphan_consumption = db.or_(
+        db.and_(StockBatchConsumption.source_type == SOURCE_METER, ~meter_alive),
+        db.and_(StockBatchConsumption.source_type == SOURCE_CREDIT, ~credit_alive),
+        ~StockBatchConsumption.source_type.in_([SOURCE_METER, SOURCE_CREDIT]),
+    )
+    days |= _dates_from(
+        db.session.query(cons_day).filter(
+            StockBatchConsumption.agency_id == agency_id,
+            StockBatchConsumption.created_at.isnot(None),
+            orphan_consumption,
+        ).distinct()
+    )
+    batch_day = _pkt_date_expr(StockBatch.created_at)
+    batch_received = _pkt_date_expr(StockBatch.received_at)
+    purchase_alive = db.session.query(ItemPurchaseLog.id).filter(
+        ItemPurchaseLog.id == StockBatch.purchase_log_id,
+    ).exists()
+    days |= _dates_from(
+        db.session.query(batch_day).filter(
+            StockBatch.agency_id == agency_id,
+            StockBatch.created_at.isnot(None),
+            StockBatch.received_at.isnot(None),
+            batch_day == batch_received,
+            db.or_(StockBatch.purchase_log_id.is_(None), ~purchase_alive),
+        ).distinct()
+    )
+    cat_day = _pkt_date_expr(ShopCategory.created_at)
+    category_used = db.session.query(OtherItem.id).filter(
+        OtherItem.agency_id == ShopCategory.agency_id,
+        OtherItem.category == ShopCategory.key,
+    ).exists()
+    days |= _dates_from(
+        db.session.query(cat_day).filter(
+            ShopCategory.agency_id == agency_id,
+            ShopCategory.created_at.isnot(None),
+            ShopCategory.is_system.is_(False),
+            ~category_used,
+        ).distinct()
+    )
+    opt_day = _pkt_date_expr(ShopCategoryOption.created_at)
+    option_skipped = db.and_(
+        ShopCategory.is_system.is_(False),
+        opt_day == cat_day,
+        ~category_used,
+    )
+    days |= _dates_from(
+        db.session.query(opt_day)
         .join(ShopCategory, ShopCategoryOption.category_id == ShopCategory.id)
         .filter(
             ShopCategory.agency_id == agency_id,
             ShopCategoryOption.created_at.isnot(None),
-        )
+            ~option_skipped,
+        ).distinct()
     )
-    days |= _dates_from(option_q.distinct())
+    prices = FuelPrice.query.filter(
+        FuelPrice.agency_id == agency_id,
+        FuelPrice.created_at.isnot(None),
+    ).all()
+    for price in prices:
+        day = pkt_date(price.created_at)
+        if day is None:
+            continue
+        start, _end = pkt_bounds(day)
+        for other in prices:
+            if other.id == price.id or other.fuel_type_id != price.fuel_type_id:
+                continue
+            if (other.created_at is not None and other.created_at < start) or (
+                other.effective_date is not None and other.effective_date < day
+            ):
+                days.add(day)
+                break
     days |= _column_dates(MeterReading, MeterReading.reading_date, agency_id, as_date=True)
+    days |= _dates_from(
+        db.session.query(_pkt_date_expr(MeterReading.closed_at)).filter(
+            MeterReading.agency_id == agency_id,
+            MeterReading.closed_at.isnot(None),
+        ).distinct()
+    )
+    days |= _column_dates(CreditSale, CreditSale.sale_date, agency_id, as_date=True)
+    days |= _column_dates(Expense, Expense.expense_date, agency_id, as_date=True)
     days |= _column_dates(DailyCashCount, DailyCashCount.count_date, agency_id, as_date=True)
     days |= _column_dates(DailyTillBalance, DailyTillBalance.balance_date, agency_id, as_date=True)
     days |= _column_dates(DailyFuelStock, DailyFuelStock.stock_date, agency_id, as_date=True)
@@ -309,6 +390,54 @@ def activity_dates(agency_id):
     days |= _column_dates(StockEntry, StockEntry.entry_date, agency_id)
     days |= _column_dates(ItemPurchaseLog, ItemPurchaseLog.entry_date, agency_id)
     return sorted(days)
+
+
+def revertable_days(agency_id, dates=None):
+    """Latest day, plus any earlier day that holds entries saved on the latest day.
+
+    A meter dated 4 Dec but saved on 5 Dec keeps Revert available on 4 Dec.
+    """
+    dates = list(dates) if dates is not None else activity_dates(agency_id)
+    if not dates:
+        return set()
+    newest = dates[-1]
+    allowed = {newest}
+    start, end = pkt_bounds(newest)
+
+    for reading in MeterReading.query.filter(
+        MeterReading.agency_id == agency_id,
+        MeterReading.closed_at.isnot(None),
+        MeterReading.closed_at >= start,
+        MeterReading.closed_at < end,
+        MeterReading.reading_date.isnot(None),
+    ):
+        if reading.reading_date <= newest:
+            allowed.add(reading.reading_date)
+
+    def _keep(day):
+        day = _as_date(day)
+        if day is not None and day <= newest:
+            allowed.add(day)
+
+    for row in _created_on(CreditSale, agency_id, newest):
+        _keep(row.sale_date)
+    for row in _created_on(Expense, agency_id, newest):
+        _keep(row.expense_date)
+    for row in _created_on(CashTaken, agency_id, newest):
+        _keep(row.taken_date)
+    for customer in _created_on(Customer, agency_id, newest):
+        for pay in Payment.query.filter_by(customer_id=customer.id):
+            _keep(pay.payment_date)
+        for sale in CreditSale.query.filter_by(customer_id=customer.id):
+            _keep(sale.sale_date)
+        for sale in Sale.query.filter_by(customer_id=customer.id):
+            _keep(sale.sale_date)
+    for vendor in _created_on(Vendor, agency_id, newest):
+        for log in ItemPurchaseLog.query.filter_by(vendor_id=vendor.id):
+            _keep(log.entry_date)
+        for pay in VendorPayment.query.filter_by(vendor_id=vendor.id):
+            _keep(pay.payment_date)
+    return allowed
 
 
 def _created_on(model, agency_id, day):
@@ -383,6 +512,127 @@ def _restore_item_prices(item_ids):
             item.cost_price = prev.cost_price
 
 
+def _wipe_meter(reading):
+    """Put a meter's liters back and delete it. Safe to call twice."""
+    if reading is None or db.session.get(MeterReading, reading.id) is None:
+        return False
+    reverse_consumptions(SOURCE_METER, reading.id)
+    sold = float(reading.liters_sold or 0)
+    if sold > 0 and reading.fuel_type_id:
+        inv = _inventory(reading.agency_id, reading.fuel_type_id)
+        if inv is not None:
+            inv.current_stock_liters = float(inv.current_stock_liters or 0) + sold
+    db.session.delete(reading)
+    return True
+
+
+def _meters_for_day(agency_id, day):
+    """Readings dated that day, plus readings saved that day onto another date."""
+    found = {}
+    for reading in _dated_on(
+        MeterReading, MeterReading.reading_date, agency_id, day, is_date=True,
+    ):
+        found[reading.id] = reading
+    start, end = pkt_bounds(day)
+    saved = MeterReading.query.filter(
+        MeterReading.agency_id == agency_id,
+        MeterReading.closed_at.isnot(None),
+        MeterReading.closed_at >= start,
+        MeterReading.closed_at < end,
+    ).all()
+    for reading in saved:
+        found[reading.id] = reading
+    return list(found.values())
+
+
+def _wipe_customer(customer):
+    """Delete a customer and every sale or payment still attached to them."""
+    if customer is None or db.session.get(Customer, customer.id) is None:
+        return 0
+    removed = 0
+    for cs in list(CreditSale.query.filter_by(customer_id=customer.id).all()):
+        if db.session.get(CreditSale, cs.id) is None:
+            continue
+        _detach_expense_sale(cs)
+        delete_credit_sale(cs)
+        removed += 1
+    for pay in list(Payment.query.filter_by(customer_id=customer.id).all()):
+        if db.session.get(Payment, pay.id) is None:
+            continue
+        delete_payment(pay)
+        removed += 1
+    for sale in list(Sale.query.filter_by(customer_id=customer.id).all()):
+        if db.session.get(Sale, sale.id) is None:
+            continue
+        db.session.delete(sale)
+        removed += 1
+    for exp in list(Expense.query.filter_by(settle_customer_id=customer.id).all()):
+        exp.settle_customer_id = None
+        exp.settle_credit_sale_id = None
+        exp.is_settled = False
+        exp.settled_date = None
+        exp.settle_note = None
+    db.session.flush()
+    db.session.delete(customer)
+    return removed + 1
+
+
+def _wipe_vendor(vendor):
+    """Delete a vendor and every purchase or payment still attached to them."""
+    if vendor is None or db.session.get(Vendor, vendor.id) is None:
+        return 0
+    removed = 0
+    for log in list(ItemPurchaseLog.query.filter_by(vendor_id=vendor.id).all()):
+        if db.session.get(ItemPurchaseLog, log.id) is None:
+            continue
+        _detach_expense_purchase(log)
+        delete_purchase_log_cascade(log)
+        removed += 1
+    for pay in list(VendorPayment.query.filter_by(vendor_id=vendor.id).all()):
+        if db.session.get(VendorPayment, pay.id) is None:
+            continue
+        if Expense.query.filter_by(settle_vendor_payment_id=pay.id).first() or is_expense_settle_payment(pay):
+            _open_expense_payment(pay)
+        else:
+            delete_vendor_payment(pay)
+        removed += 1
+    for row in list(StockEntry.query.filter_by(vendor_id=vendor.id).all()):
+        if db.session.get(StockEntry, row.id) is None:
+            continue
+        db.session.delete(row)
+        removed += 1
+    for exp in list(Expense.query.filter_by(settle_vendor_id=vendor.id).all()):
+        exp.settle_vendor_id = None
+        exp.settle_purchase_log_id = None
+        exp.settle_vendor_payment_id = None
+        exp.is_settled = False
+        exp.settled_date = None
+        exp.settle_note = None
+        exp.settle_method = 'cash'
+    db.session.flush()
+    db.session.delete(vendor)
+    return removed + 1
+
+
+def _wipe_machine(machine):
+    """Delete a machine, its meter readings, and sales rung on it."""
+    if machine is None or db.session.get(Machine, machine.id) is None:
+        return 0
+    removed = 0
+    for reading in list(MeterReading.query.filter_by(machine_id=machine.id).all()):
+        if _wipe_meter(reading):
+            removed += 1
+    for cs in list(CreditSale.query.filter_by(machine_id=machine.id).all()):
+        if db.session.get(CreditSale, cs.id) is None:
+            continue
+        _detach_expense_sale(cs)
+        delete_credit_sale(cs)
+        removed += 1
+    db.session.flush()
+    db.session.delete(machine)
+    return removed + 1
+
+
 def _item_still_used(item, agency_id, day):
     if CreditSale.query.filter_by(other_item_id=item.id).first():
         return True
@@ -409,7 +659,7 @@ def revert_day(agency_id, day):
     Returns a small result dict. Raises on failure; caller rolls back.
     """
     dates = activity_dates(agency_id)
-    if not dates or day != dates[-1]:
+    if day not in revertable_days(agency_id, dates):
         raise ValueError('Clear the latest day before an older day.')
 
     removed = 0
@@ -417,7 +667,11 @@ def revert_day(agency_id, day):
     customer_ids = set()
     vendor_ids = set()
 
-    for exp in list(_created_on(Expense, agency_id, day)):
+    for exp in list(_created_on(Expense, agency_id, day)) + list(_dated_on(
+        Expense, Expense.expense_date, agency_id, day, is_date=True,
+    )):
+        if db.session.get(Expense, exp.id) is None:
+            continue
         if exp.settle_customer_id:
             customer_ids.add(exp.settle_customer_id)
         if exp.settle_vendor_id:
@@ -426,6 +680,16 @@ def revert_day(agency_id, day):
         removed += 1
 
     for cs in list(_created_on(CreditSale, agency_id, day)):
+        if db.session.get(CreditSale, cs.id) is None:
+            continue
+        if cs.customer_id:
+            customer_ids.add(cs.customer_id)
+        _detach_expense_sale(cs)
+        delete_credit_sale(cs)
+        removed += 1
+    for cs in list(_dated_on(CreditSale, CreditSale.sale_date, agency_id, day, is_date=True)):
+        if db.session.get(CreditSale, cs.id) is None:
+            continue
         if cs.customer_id:
             customer_ids.add(cs.customer_id)
         _detach_expense_sale(cs)
@@ -433,17 +697,10 @@ def revert_day(agency_id, day):
         removed += 1
 
     # Meters before purchases so a purchase reversal cannot floor the tank at 0.
-    for reading in list(_dated_on(
-        MeterReading, MeterReading.reading_date, agency_id, day, is_date=True,
-    )):
-        reverse_consumptions(SOURCE_METER, reading.id)
-        sold = float(reading.liters_sold or 0)
-        if sold > 0 and reading.fuel_type_id:
-            inv = _inventory(agency_id, reading.fuel_type_id)
-            if inv is not None:
-                inv.current_stock_liters = float(inv.current_stock_liters or 0) + sold
-        db.session.delete(reading)
-        removed += 1
+    # closed_at catches a reading saved that day with the date set to another day.
+    for reading in _meters_for_day(agency_id, day):
+        if _wipe_meter(reading):
+            removed += 1
     db.session.flush()
 
     for log in list(_dated_on(ItemPurchaseLog, ItemPurchaseLog.entry_date, agency_id, day)):
@@ -594,38 +851,15 @@ def revert_day(agency_id, day):
     db.session.flush()
 
     for machine in list(_created_on(Machine, agency_id, day)):
-        if MeterReading.query.filter_by(machine_id=machine.id).first():
-            continue
-        if CreditSale.query.filter_by(machine_id=machine.id).first():
-            continue
-        db.session.delete(machine)
-        removed += 1
+        removed += _wipe_machine(machine)
 
     for customer in list(_created_on(Customer, agency_id, day)):
-        if CreditSale.query.filter_by(customer_id=customer.id).first():
-            continue
-        if Payment.query.filter_by(customer_id=customer.id).first():
-            continue
-        if Sale.query.filter_by(customer_id=customer.id).first():
-            continue
-        if Expense.query.filter_by(settle_customer_id=customer.id).first():
-            continue
         customer_ids.discard(customer.id)
-        db.session.delete(customer)
-        removed += 1
+        removed += _wipe_customer(customer)
 
     for vendor in list(_created_on(Vendor, agency_id, day)):
-        if ItemPurchaseLog.query.filter_by(vendor_id=vendor.id).first():
-            continue
-        if VendorPayment.query.filter_by(vendor_id=vendor.id).first():
-            continue
-        if StockEntry.query.filter_by(vendor_id=vendor.id).first():
-            continue
-        if Expense.query.filter_by(settle_vendor_id=vendor.id).first():
-            continue
         vendor_ids.discard(vendor.id)
-        db.session.delete(vendor)
-        removed += 1
+        removed += _wipe_vendor(vendor)
     db.session.flush()
 
     option_rows = (
