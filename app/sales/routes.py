@@ -415,6 +415,38 @@ def index():
                         if existing.liters_sold is not None:
                             day_liters_before += float(existing.liters_sold)
 
+                def _near(a, b):
+                    return abs(float(a) - float(b)) < 0.01
+
+                saved_today = {}
+                for item in machine_sales:
+                    saved_today[item['machine'].id] = (
+                        MeterReading.query
+                        .filter_by(machine_id=item['machine'].id, reading_date=sale_day)
+                        .order_by(MeterReading.id.asc())
+                        .all()
+                    )
+
+                # A zero sale has opening = closing, so the next segment's opening
+                # is the same number. Treat that as a new row when any machine
+                # is continuing from a real sale, or the rate has changed.
+                new_segment_save = False
+                for item in machine_sales:
+                    rows = saved_today[item['machine'].id]
+                    latest_row = rows[-1] if rows else None
+                    if latest_row is None or latest_row.closing_reading is None:
+                        continue
+                    if not _near(item['opening'], latest_row.closing_reading):
+                        continue
+                    moved = not _near(latest_row.opening_reading, latest_row.closing_reading)
+                    rate_differs = (
+                        latest_row.sale_rate is not None
+                        and not _near(latest_row.sale_rate, rate)
+                    )
+                    if moved or rate_differs:
+                        new_segment_save = True
+                        break
+
                 for item in machine_sales:
                     machine = item['machine']
                     opening = item['opening']
@@ -423,21 +455,21 @@ def index():
                     returned = item['returned']
                     sale_liters = item['sale_liters']
 
-                    readings = (
-                        MeterReading.query
-                        .filter_by(machine_id=machine.id, reading_date=sale_day)
-                        .order_by(MeterReading.id.asc())
-                        .all()
-                    )
+                    readings = saved_today[machine.id]
                     latest = readings[-1] if readings else None
-
-                    def _near(a, b):
-                        return abs(float(a) - float(b)) < 0.01
 
                     match = next(
                         (r for r in readings if _near(opening, r.opening_reading)),
                         None,
                     )
+                    starts_next = (
+                        new_segment_save
+                        and latest is not None
+                        and latest.closing_reading is not None
+                        and _near(opening, latest.closing_reading)
+                    )
+                    if starts_next:
+                        match = None
 
                     if match is not None:
                         # Re-edit an existing segment (same opening)
