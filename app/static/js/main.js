@@ -25,6 +25,7 @@
     let shownAt = 0;
     let hideTimer = null;
     let safetyTimer = null;
+    let safetyDeadline = 0;
     const MIN_MS = 280;
     const MAX_MS = 45000; /* restore/CRUD ceiling; normal nav clears on turbo:load */
     const NAV_KEY = 'ofNavLoad';
@@ -84,16 +85,23 @@
         if (safetyTimer) clearTimeout(safetyTimer);
         hideTimer = null;
         safetyTimer = null;
+        safetyDeadline = 0;
         document.documentElement.classList.remove('of-leaving');
         paint(false);
     }
 
-    function armSafety() {
+    function armSafety(maxMs) {
+        const ms = Number(maxMs);
+        const span = Number.isFinite(ms) && ms > MAX_MS ? ms : MAX_MS;
+        const deadline = Date.now() + span;
+        /* A later "Saving…" must not cut short a long revert that is already on screen. */
+        if (safetyTimer && deadline <= safetyDeadline) return;
+        safetyDeadline = deadline;
         if (safetyTimer) clearTimeout(safetyTimer);
-        safetyTimer = setTimeout(forceOff, MAX_MS);
+        safetyTimer = setTimeout(forceOff, Math.max(0, safetyDeadline - Date.now()));
     }
 
-    function reveal(message, sub) {
+    function reveal(message, sub, maxMs) {
         if (hideTimer) {
             clearTimeout(hideTimer);
             hideTimer = null;
@@ -101,18 +109,18 @@
         shownAt = Date.now();
         setCopy(message || 'Loading…', sub);
         paint(true);
-        armSafety();
+        armSafety(maxMs);
     }
 
     window.ofLoader = {
-        show(message, sub) {
+        show(message, sub, maxMs) {
             busy += 1;
-            reveal(message || 'Working…', sub);
+            reveal(message || 'Working…', sub, maxMs);
         },
         /** Update copy / keep visible without stacking busy count. */
-        stay(message, sub) {
+        stay(message, sub, maxMs) {
             if (busy < 1) busy = 1;
-            reveal(message || 'Loading…', sub);
+            reveal(message || 'Loading…', sub, maxMs);
         },
         showNav(message) {
             /* Full-page handoff only (no Turbo). Marks sessionStorage for next document. */
@@ -551,7 +559,8 @@
             if (window.ofLoader && form.dataset.noLoader !== '1') {
                 const busy = form.getAttribute('data-busy-label')
                     || (/delete/i.test(message) ? 'Deleting…' : 'Saving…');
-                window.ofLoader.show(busy);
+                const hold = Number(form.getAttribute('data-loader-ms') || 0);
+                window.ofLoader.show(busy, null, hold);
             }
             const restoreConfirm = () => {
                 if (form.isConnected && !form.getAttribute('data-confirm')) {

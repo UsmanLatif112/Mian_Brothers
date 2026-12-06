@@ -19,8 +19,11 @@
 
     const MAX_MS = 45000;
     let safetyTimer = null;
+    let safetyDeadline = 0;
     let visitPending = false;
     let submitPending = false;
+    let submitMessage = '';
+    let submitHold = 0;
     let loaderShown = false;
 
     function clearSafety() {
@@ -45,15 +48,22 @@
         return false;
     }
 
-    function showNavLoader(msg) {
+    function showNavLoader(msg, maxMs) {
         window.__ofTurboVisitActive = true;
         document.documentElement.classList.remove('of-leaving');
         document.documentElement.classList.add('of-loading');
+        const requested = Number(maxMs);
+        const span = Number.isFinite(requested) && requested > MAX_MS ? requested : MAX_MS;
+        const deadline = Date.now() + span;
+        const ceiling = loaderShown && deadline <= safetyDeadline
+            ? Math.max(0, safetyDeadline - Date.now())
+            : span;
+        if (!loaderShown || deadline > safetyDeadline) safetyDeadline = Date.now() + ceiling;
         if (window.ofLoader) {
             if (loaderShown && typeof window.ofLoader.stay === 'function') {
-                window.ofLoader.stay(msg || 'Loading…');
+                window.ofLoader.stay(msg || 'Loading…', null, ceiling);
             } else if (typeof window.ofLoader.show === 'function') {
-                window.ofLoader.show(msg || 'Loading…');
+                window.ofLoader.show(msg || 'Loading…', null, ceiling);
             }
             loaderShown = true;
         } else {
@@ -67,13 +77,16 @@
             loaderShown = true;
         }
         clearSafety();
-        safetyTimer = setTimeout(() => hideNavLoader(true), MAX_MS);
+        safetyTimer = setTimeout(() => hideNavLoader(true), ceiling);
     }
 
     function hideNavLoader(force) {
         clearSafety();
         visitPending = false;
         submitPending = false;
+        submitMessage = '';
+        submitHold = 0;
+        safetyDeadline = 0;
         loaderShown = false;
         window.__ofTurboVisitActive = false;
         document.documentElement.classList.remove('of-loading', 'of-leaving');
@@ -106,7 +119,10 @@
         // Back/forward restore — skip full-screen loader (was causing flicker)
         const action = event.detail && event.detail.action;
         if (action === 'restore') return;
-        showNavLoader(submitPending ? 'Saving…' : 'Loading…');
+        showNavLoader(
+            submitPending ? (submitMessage || 'Saving…') : 'Loading…',
+            submitPending ? submitHold : 0,
+        );
     });
 
     document.addEventListener('turbo:before-fetch-request', (event) => {
@@ -121,12 +137,15 @@
         const method = String(opts.method || 'GET').toUpperCase();
         if (method !== 'GET' && method !== 'HEAD') {
             submitPending = true;
-            showNavLoader('Saving…');
+            showNavLoader(submitMessage || 'Saving…', submitHold);
             return;
         }
         // Real visit GET already covered by turbo:click / before-visit
         if (visitPending || submitPending) {
-            showNavLoader(submitPending ? 'Saving…' : 'Loading…');
+            showNavLoader(
+                submitPending ? (submitMessage || 'Saving…') : 'Loading…',
+                submitPending ? submitHold : 0,
+            );
         }
     });
 
@@ -147,6 +166,7 @@
         submitPending = true;
         const form = event.target;
         let msg = 'Saving…';
+        let hold = 0;
         if (form instanceof HTMLFormElement) {
             const action = (form.getAttribute('action') || '').toLowerCase();
             const actionField = form.querySelector('[name="action"]');
@@ -155,8 +175,11 @@
             if (/restore/.test(action) || form.dataset.busyLabel === 'Restoring…') msg = 'Restoring…';
             if (form.dataset.busyLabel) msg = form.dataset.busyLabel;
             if ((form.getAttribute('method') || 'post').toLowerCase() === 'get') msg = 'Loading…';
+            hold = Number(form.getAttribute('data-loader-ms') || 0) || 0;
         }
-        showNavLoader(msg);
+        submitMessage = msg;
+        submitHold = hold;
+        showNavLoader(msg, hold);
     });
 
     document.addEventListener('turbo:submit-end', (event) => {

@@ -139,10 +139,6 @@ def listing_rows(agency_id):
     ).filter(VendorPayment.agency_id == agency_id).all():
         vendor_pays_by_day[_as_date(row.payment_date)].append(row)
 
-    taken_by_day = defaultdict(float)
-    for row in CashTaken.query.filter(CashTaken.agency_id == agency_id).all():
-        taken_by_day[row.taken_date] += float(row.amount or 0)
-
     tills = (
         DailyTillBalance.query.filter(DailyTillBalance.agency_id == agency_id)
         .order_by(DailyTillBalance.balance_date.asc(), DailyTillBalance.id.asc())
@@ -173,7 +169,6 @@ def listing_rows(agency_id):
             stored = reading.sale_rate
             rate = float(stored) if stored is not None else rate_as_of(reading.fuel_type_id, reading.reading_date)
             amount_by_fuel[reading.fuel_type_id] += liters * rate
-        meter_total = sum(amount_by_fuel.values())
         petrol_sale = diesel_sale = 0.0
         for fuel in fuels:
             amount = amount_by_fuel.get(fuel.id, 0.0)
@@ -183,7 +178,8 @@ def listing_rows(agency_id):
             elif 'diesel' in name:
                 diesel_sale += amount
 
-        other_sale = other_cash = 0.0
+        other_cash = 0.0
+        petrol_credit = diesel_credit = 0.0
         petrol_credit_gross = diesel_credit_gross = 0.0
         advances = loans = 0.0
         for entry in sales_by_day.get(day, []):
@@ -210,14 +206,15 @@ def listing_rows(agency_id):
             if kind == 'opening':
                 continue
             if entry.other_item_id:
-                other_sale += amt
                 other_cash += paid
             elif entry.fuel_type_id:
                 fuel_name = (entry.fuel_type.name if entry.fuel_type else '').lower()
                 credit_gross = credit_liters * sale_rate
                 if 'petrol' in fuel_name:
+                    petrol_credit += credit
                     petrol_credit_gross += credit_gross
                 elif 'diesel' in fuel_name:
+                    diesel_credit += credit
                     diesel_credit_gross += credit_gross
 
         petrol_cash = max(petrol_sale - petrol_credit_gross, 0.0)
@@ -232,20 +229,26 @@ def listing_rows(agency_id):
             float(row.amount_paid or 0) for row in vendor_pays_by_day.get(day, [])
             if payment_counts_toward_cash(row) and payment_funding_source(row) == 'till'
         )
+        # Same as Sales "Cash In Hand (No Exp / Prev)": sales and receiving only.
         cash_in_hand = (
             petrol_cash + diesel_cash + other_cash
-            + previous_for(day) + advances + payments_total
-            - loans - (expense_total - expense_return)
+            + advances + payments_total
+            - loans
             - vendor_till
         )
+        previous = previous_for(day)
+        # Cash returns reduce the expense that left the till, matching Sales "Cash In Hand".
+        expense_cash = expense_total - expense_return
         rows.append({
             'day': day,
             'iso': day.isoformat(),
             'label': day.strftime('%d %b %Y').lstrip('0'),
-            'total_sale': meter_total + other_sale,
-            'our_cash': cash_in_hand - taken_by_day.get(day, 0.0),
+            'diesel_sale': diesel_cash + diesel_credit,
+            'petrol_sale': petrol_cash + petrol_credit,
             'expense_total': expense_total,
-            'receiving': payments_total,
+            'cash_in_hand': cash_in_hand,
+            'previous': previous,
+            'total_cash_in_hand': cash_in_hand + previous - expense_cash,
             'can_revert': day == days[-1],
         })
     return rows

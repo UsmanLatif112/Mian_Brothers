@@ -8,7 +8,7 @@
         <div class="page-header-text">
             <p class="page-eyebrow">Station</p>
             <h1 class="page-title">Settings</h1>
-            <p class="text-muted mb-0">Each day shows that day’s sale, cash left after amount taken, expenses, and customer payments. Revert deletes every row saved on the latest day and puts stock and balances back. Clear that day before an older day can be reverted.</p>
+            <p class="text-muted mb-0">Diesel and petrol sale match the sales totals. Cash in hand is the sales figure with no expenses and no previous balance. Total cash in hand is that amount plus the previous amount, minus the expense. Revert deletes every row saved on the latest day. Clear that day before an older day can be reverted.</p>
         </div>
     </div>
 </header>
@@ -22,34 +22,42 @@
             <thead>
                 <tr>
                     <th>Date</th>
-                    <th class="text-end">Total sale</th>
-                    <th class="text-end">Our cash</th>
+                    <th class="text-end">Diesel sale</th>
+                    <th class="text-end">Petrol sale</th>
                     <th class="text-end">Total expense</th>
-                    <th class="text-end">Total receiving</th>
+                    <th class="text-end">Cash in hand</th>
+                    <th class="text-end">Previous</th>
+                    <th class="text-end">Total cash in hand</th>
                     <th class="text-end">Revert</th>
                 </tr>
             </thead>
             <tbody>
                 {% if not agency_ready %}
                 <tr>
-                    <td colspan="6" class="text-muted">This login is not tied to a station.</td>
+                    <td colspan="8" class="text-muted">This login is not tied to a station.</td>
                 </tr>
                 {% elif not rows %}
                 <tr>
-                    <td colspan="6" class="text-muted">No saved days yet.</td>
+                    <td colspan="8" class="text-muted">No saved days yet.</td>
                 </tr>
                 {% else %}
                 {% for row in rows %}
                 <tr>
                     <td>{{ row.label }}</td>
-                    <td class="text-end">{{ row.total_sale | money }}</td>
-                    <td class="text-end">{{ row.our_cash | money }}</td>
+                    <td class="text-end">{{ row.diesel_sale | money }}</td>
+                    <td class="text-end">{{ row.petrol_sale | money }}</td>
                     <td class="text-end">{{ row.expense_total | money }}</td>
-                    <td class="text-end">{{ row.receiving | money }}</td>
+                    <td class="text-end">{{ row.cash_in_hand | money }}</td>
+                    <td class="text-end">{{ row.previous | money }}</td>
+                    <td class="text-end">{{ row.total_cash_in_hand | money }}</td>
                     <td class="text-end">
                         {% if row.can_revert %}
                         <form method="post" action="{{ url_for('settings.revert') }}" class="d-inline"
-                              onsubmit="return confirm('Revert {{ row.label }}? Every entry saved that day will be deleted.');">
+                              data-confirm="Revert {{ row.label }}? Every entry saved that day will be deleted."
+                              data-confirm-title="Revert this day"
+                              data-confirm-btn="Revert"
+                              data-busy-label="Reverting…"
+                              data-loader-ms="300000">
                             <input type="hidden" name="day" value="{{ row.iso }}">
                             <button type="submit" class="btn btn-sm btn-danger">Revert</button>
                         </form>
