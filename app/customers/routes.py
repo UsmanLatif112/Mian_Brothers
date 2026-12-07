@@ -640,9 +640,36 @@ def ledger(customer_id):
     
     # Calculate running balance
     running_balance = 0.0
+    type_labels = {
+        'sale': 'Sale',
+        'payment': 'Payment',
+        'advance': 'Advance',
+        'loan': 'Loan',
+        'salary': 'Salary',
+        'settle': 'Settle',
+        'opening': 'Opening',
+    }
     for entry in ledger_entries:
         running_balance += entry['debit'] - entry['credit']
         entry['running_balance'] = running_balance
+        kind = (entry.get('entry_kind') or entry.get('pay_type') or '').lower()
+        if kind not in type_labels:
+            kind = 'payment' if (entry.get('type') or '').lower() == 'payment' else 'sale'
+        entry['type_label'] = type_labels[kind]
+        status = (entry.get('payment_status') or '').strip().lower()
+        pay_word = (entry.get('pay_type') or '').strip().lower()
+        if kind == 'payment' or pay_word == 'payment' or entry.get('source_type') == 'payment':
+            entry['payment_label'] = 'Payment'
+        elif status in ('unpaid', 'paid', 'partial'):
+            entry['payment_label'] = status.capitalize()
+        elif pay_word in ('unpaid', 'paid', 'partial'):
+            entry['payment_label'] = pay_word.capitalize()
+        elif pay_word == 'credit':
+            entry['payment_label'] = 'Unpaid'
+        elif pay_word == 'cash':
+            entry['payment_label'] = 'Paid'
+        else:
+            entry['payment_label'] = ''
         
     # Reverse list for displaying newest first
     ledger_entries.reverse()

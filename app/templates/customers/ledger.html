@@ -123,8 +123,9 @@
             <thead>
                 <tr>
                     <th>Date / Time</th>
-                    <th>Reference ID</th>
+                    <th>Type</th>
                     <th>Particulars</th>
+                    <th>Payment type</th>
                     <th class="text-end">Debit (+)</th>
                     <th class="text-end">Credit (−)</th>
                     <th class="text-end">Running Bal</th>
@@ -138,15 +139,13 @@
                         <td class="text-muted-custom list-cell-muted">
                             {{ entry.date.strftime('%Y-%m-%d %H:%M') }}
                         </td>
-                        <td class="fw-semibold ledger-ref">{{ entry.ref_id }}</td>
+                        <td class="fw-semibold ledger-ref">{{ entry.type_label }}</td>
                         <td class="ledger-desc-cell">
                             <div class="ledger-desc-wrap">
                                 <span class="ledger-desc-text">{{ entry.desc }}</span>
-                                {% if entry.pay_type %}
-                                <span class="ledger-badge badge badge-custom badge-staff text-uppercase">{{ entry.pay_type }}</span>
-                                {% endif %}
                             </div>
                         </td>
+                        <td class="fw-semibold text-uppercase">{{ entry.payment_label or '—' }}</td>
                         <td class="text-end text-danger fw-semibold">
                             {% if entry.debit > 0 %}+{{ entry.debit | money }}{% else %}—{% endif %}
                         </td>
@@ -210,7 +209,7 @@
                     {% endfor %}
                 {% else %}
                     <tr>
-                        <td colspan="7" class="empty-state text-center py-5">
+                        <td colspan="8" class="empty-state text-center py-5">
                             <div class="empty-state-icon"><i class="bi bi-journal-check"></i></div>
                             <p class="text-muted-custom">No transaction records registered for this account.</p>
                         </td>
@@ -235,8 +234,9 @@
         <thead>
             <tr>
                 <th class="col-date">Date</th>
-                <th class="col-ref">Reference</th>
+                <th class="col-ref">Type</th>
                 <th class="col-desc">Particulars</th>
+                <th class="col-status">Payment type</th>
                 <th class="col-dr">Debit (+)</th>
                 <th class="col-cr">Credit (−)</th>
                 <th class="col-bal">Balance</th>
@@ -246,20 +246,21 @@
             {% for entry in ledger_entries|reverse %}
             <tr data-day="{{ entry.date.strftime('%Y-%m-%d') if entry.date else '' }}">
                 <td class="col-date">{{ entry.date.strftime('%Y-%m-%d %H:%M') if entry.date else '' }}</td>
-                <td class="col-ref">{{ entry.ref_id }}</td>
-                <td class="col-desc">{{ entry.desc }}{% if entry.pay_type %} ({{ entry.pay_type }}){% endif %}</td>
+                <td class="col-ref">{{ entry.type_label }}</td>
+                <td class="col-desc">{{ entry.desc }}</td>
+                <td class="col-status">{{ entry.payment_label }}</td>
                 <td class="col-dr">{% if entry.debit > 0 %}{{ '%.2f'|format(entry.debit) }}{% endif %}</td>
                 <td class="col-cr">{% if entry.credit > 0 %}{{ '%.2f'|format(entry.credit) }}{% endif %}</td>
                 <td class="col-bal">{{ '%.2f'|format(entry.running_balance or 0) }}</td>
             </tr>
             {% endfor %}
             <tr id="customerStatementNone" hidden>
-                <td colspan="6">No transactions in this range</td>
+                <td colspan="7">No transactions in this range</td>
             </tr>
         </tbody>
         <tfoot>
             <tr>
-                <td colspan="5">Current receivable</td>
+                <td colspan="6">Current receivable</td>
                 <td class="col-bal">{{ '%.2f'|format(customer.current_balance_due or 0) }}</td>
             </tr>
         </tfoot>
@@ -561,6 +562,13 @@
 </script>
 <style>
 #customerStatementSheet tr.is-print-omit { display: none !important; }
+#customerStatementSheet .col-date { width: 13%; }
+#customerStatementSheet .col-ref { width: 9%; }
+#customerStatementSheet .col-desc { width: 28%; }
+#customerStatementSheet .col-status { width: 11%; }
+#customerStatementSheet .col-dr,
+#customerStatementSheet .col-cr,
+#customerStatementSheet .col-bal { width: 13%; }
 </style>
 {% include "partials/statement_print_styles.html" %}
 {% endblock %}
