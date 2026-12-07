@@ -266,6 +266,28 @@ def users():
             db.session.commit()
             flash(f"User '{user.name}' updated successfully.", 'success')
 
+        elif action == 'update_company' and mode == 'agency':
+            agency = Agency.query.get(current_user.agency_id) if current_user.agency_id else None
+            if not agency:
+                flash('Your account is not linked to a company.', 'danger')
+                return redirect(url_for('auth.users'))
+            agency_name = (request.form.get('agency_name') or '').strip()
+            if not agency_name:
+                flash('Company name is required.', 'danger')
+                return redirect(url_for('auth.users'))
+            agency.name = agency_name
+            agency.address = (request.form.get('agency_address') or '').strip() or None
+            agency.phone = (request.form.get('agency_phone') or '').strip() or None
+            logo_file = request.files.get('agency_logo')
+            if logo_file and getattr(logo_file, 'filename', None):
+                new_logo = _save_agency_logo(logo_file)
+                if not new_logo:
+                    flash('Logo must be a PNG, JPG, WEBP, GIF, or SVG image.', 'danger')
+                    return redirect(url_for('auth.users'))
+                agency.logo = new_logo
+            db.session.commit()
+            flash('Company details updated.', 'success')
+
         elif action == 'toggle_status':
             user_id = request.form.get('user_id')
             user = User.query.get(user_id)
@@ -285,12 +307,16 @@ def users():
 
     search_q = (request.args.get('search') or '').strip().lower()
     users_list = _list_manageable_users(mode, search_q)
+    company = None
+    if mode == 'agency' and current_user.agency_id:
+        company = Agency.query.get(current_user.agency_id)
     return render_template(
         'auth/users.html',
         users=users_list,
         search=search_q,
         manage_mode=mode,
         ops_modules=OPS_MODULES,
+        company=company,
     )
 
 

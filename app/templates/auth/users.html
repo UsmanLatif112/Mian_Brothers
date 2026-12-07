@@ -24,12 +24,40 @@
             <i class="bi bi-person-plus me-2"></i> Add Admin &amp; Agency
         </button>
         {% else %}
+        {% if company %}
+        <button class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#companyModal">
+            <i class="bi bi-building me-2"></i> Company
+        </button>
+        {% endif %}
         <button class="btn btn-primary-custom" data-bs-toggle="modal" data-bs-target="#createTeamModal">
             <i class="bi bi-person-plus me-2"></i> Add Team Member
         </button>
         {% endif %}
     </div>
 </header>
+
+{% if not is_platform and company %}
+<div class="card card-premium mb-4">
+    <div class="card-header-premium d-flex justify-content-between align-items-center flex-wrap gap-2">
+        <div>
+            <h2 class="panel-title mb-0">Company</h2>
+            <p class="panel-subtitle mb-0">Name, phone, address, and logo shown on your statements.</p>
+        </div>
+        <button type="button" class="btn btn-outline-secondary" data-bs-toggle="modal" data-bs-target="#companyModal">
+            <i class="bi bi-pencil-square me-1"></i> Edit company
+        </button>
+    </div>
+    <div class="card-body d-flex flex-wrap align-items-center gap-3">
+        {% if company.logo %}
+        <img src="{{ url_for('uploaded_file', filename=company.logo) }}" alt="" width="56" height="56" class="rounded" style="object-fit: contain;">
+        {% endif %}
+        <div>
+            <div class="fw-semibold">{{ company.name }}</div>
+            <div class="text-muted-custom small">{{ company.phone or 'No phone' }}{% if company.address %} · {{ company.address }}{% endif %}</div>
+        </div>
+    </div>
+</div>
+{% endif %}
 
 <div class="row">
     <div class="col-12">
@@ -454,9 +482,66 @@
         </div>
     </div>
 </div>
+
+{% if company %}
+<div class="modal fade" id="companyModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered modal-dialog-scrollable modal-lg">
+        <div class="modal-content">
+            <div class="modal-header border-bottom-0">
+                <h5 class="modal-title fw-bold">Company details</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <form action="{{ url_for('auth.users') }}" method="POST" enctype="multipart/form-data">
+                <input type="hidden" name="action" value="update_company">
+                <div class="modal-body py-0">
+                    <div class="row g-3">
+                        <div class="col-md-6">
+                            <label for="company_name" class="form-label form-label-custom">Company name</label>
+                            <input type="text" class="form-control form-control-custom" id="company_name" name="agency_name" required value="{{ company.name }}">
+                        </div>
+                        <div class="col-md-6">
+                            <label for="company_phone" class="form-label form-label-custom">Phone</label>
+                            <input type="text" class="form-control form-control-custom" id="company_phone" name="agency_phone" value="{{ company.phone or '' }}" placeholder="+92…">
+                        </div>
+                        <div class="col-12">
+                            <label for="company_address" class="form-label form-label-custom">Address</label>
+                            <textarea class="form-control form-control-custom" id="company_address" name="agency_address" rows="2">{{ company.address or '' }}</textarea>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label form-label-custom">Logo</label>
+                            <div class="of-logo-picker" data-of-logo-picker="company" data-existing-logo="{% if company.logo %}{{ url_for('uploaded_file', filename=company.logo) }}{% endif %}">
+                                <div class="of-logo-preview">
+                                    <img data-of-logo-preview alt="Logo preview" {% if company.logo %}src="{{ url_for('uploaded_file', filename=company.logo) }}"{% else %}hidden{% endif %}>
+                                    <span class="of-logo-preview-ph" data-of-logo-ph aria-hidden="true" {% if company.logo %}hidden{% endif %}><i class="bi bi-image"></i></span>
+                                </div>
+                                <div class="of-logo-picker-meta">
+                                    <div class="of-logo-picker-actions">
+                                        <button type="button" class="btn btn-outline-secondary btn-of-logo" data-of-logo-pick>
+                                            <i class="bi bi-crop me-1"></i> {% if company.logo %}Replace &amp; crop{% else %}Choose &amp; crop{% endif %}
+                                        </button>
+                                        <button type="button" class="btn btn-outline-secondary btn-of-logo" data-of-logo-clear hidden>
+                                            Clear new
+                                        </button>
+                                    </div>
+                                    <p class="of-logo-picker-hint">Leave as-is to keep the current logo. It appears in the sidebar and on statements.</p>
+                                </div>
+                                <input type="file" id="company_logo" name="agency_logo" accept="image/*" hidden data-of-logo-input>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <div class="modal-footer border-top-0">
+                    <button type="button" class="btn btn-outline-secondary border-0" data-bs-dismiss="modal">Cancel</button>
+                    <button type="submit" class="btn btn-primary-custom">Save company</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+{% endif %}
 {% endif %}
 
-{% if is_platform %}
+{% if is_platform or company %}
 <!-- Logo crop studio -->
 <div id="ofLogoCrop" class="of-logo-crop" hidden aria-hidden="true" role="dialog" aria-labelledby="ofLogoCropTitle">
     <div class="of-logo-crop-panel">
@@ -500,7 +585,7 @@
 {% endblock %}
 
 {% block scripts %}
-{% if is_platform %}
+{% if is_platform or company %}
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.css">
 <script src="https://cdn.jsdelivr.net/npm/cropperjs@1.6.2/dist/cropper.min.js"></script>
 {% endif %}
@@ -614,8 +699,8 @@
         btn.innerHTML = show ? '<i class="bi bi-eye-slash"></i>' : '<i class="bi bi-eye"></i>';
     });
 
-    {% if is_platform %}
-    /* —— Logo crop (platform create/edit) —— */
+    {% if is_platform or company %}
+    /* —— Logo crop (company create/edit) —— */
     function setLogoPreview(picker, url) {
         const img = picker.querySelector('[data-of-logo-preview]');
         const ph = picker.querySelector('[data-of-logo-ph]');
