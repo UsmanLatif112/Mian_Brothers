@@ -566,6 +566,9 @@ def ledger(customer_id):
                 desc += f" (−{disc:,.2f} discount)"
             if paid > 0 and credit > 0:
                 desc += f" (paid {paid:,.2f}, credit {credit:,.2f})"
+            note = (p.remarks or '').strip()
+            if note:
+                desc += f" — {note}"
             ledger_entries.append({
                 **base,
                 'date': datetime.combine(p.sale_date, datetime.min.time()) if p.sale_date else p.created_at,
