@@ -129,71 +129,156 @@
         margin: 10mm 8mm;
     }
 
+    /* The app shell is min-height: 100vh. On paper that is taller than the
+       printable area, so a one-page statement was followed by a blank page.
+       Hide every in-flow node except the statement and the boxes around it. */
     html, body {
         width: auto !important;
+        height: auto !important;
+        min-height: 0 !important;
         margin: 0 !important;
         padding: 0 !important;
         background: #fff !important;
-    }
-
-    /* main keeps transform:translateY(0) after the fade-in (animation-fill-mode: both).
-       That makes it the containing block for the absolute sheet, so the sheet was
-       stuck inside .app-main's padding instead of the page. */
-    body.of-print-statement .app-frame,
-    body.of-print-statement .app-main,
-    body.of-print-statement main {
-        margin: 0 !important;
-        padding: 0 !important;
-        width: 100% !important;
-        max-width: none !important;
-        min-height: 0 !important;
-        animation: none !important;
-        transform: none !important;
-        filter: none !important;
+        overflow: visible !important;
     }
 
     body.of-print-statement * {
+        display: none !important;
         visibility: hidden !important;
+        min-height: 0 !important;
     }
 
-    body.of-print-statement .of-statement-sheet,
+    body.of-print-statement .app-frame,
+    body.of-print-statement .app-main,
+    body.of-print-statement main,
+    body.of-print-statement .of-statement-sheet {
+        display: block !important;
+        visibility: visible !important;
+        position: static !important;
+        left: auto !important;
+        top: auto !important;
+        right: auto !important;
+        width: 100% !important;
+        max-width: none !important;
+        height: auto !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: visible !important;
+        transform: none !important;
+        animation: none !important;
+        filter: none !important;
+        box-shadow: none !important;
+        float: none !important;
+    }
+
     body.of-print-statement .of-statement-sheet * {
+        display: revert !important;
         visibility: visible !important;
     }
 
     body.of-print-statement .of-statement-sheet {
-        display: block !important;
-        position: absolute !important;
-        left: 0 !important;
-        top: 0 !important;
-        right: 0 !important;
-        width: 100% !important;
-        max-width: none !important;
-        margin: 0 !important;
-        padding: 0 !important;
         box-sizing: border-box !important;
         font-family: Arial, Helvetica, sans-serif !important;
         font-size: 11px !important;
         line-height: 1.35 !important;
         color: #000 !important;
         background: #fff !important;
-        z-index: 99999 !important;
     }
 
-    body.of-print-statement .no-print {
+    body.of-print-statement .of-statement-sheet table {
+        display: table !important;
+    }
+    body.of-print-statement .of-statement-sheet thead {
+        display: table-header-group !important;
+    }
+    body.of-print-statement .of-statement-sheet tbody,
+    body.of-print-statement .of-statement-sheet tfoot {
+        display: table-row-group !important;
+    }
+    body.of-print-statement .of-statement-sheet tr {
+        display: table-row !important;
+    }
+    body.of-print-statement .of-statement-sheet th,
+    body.of-print-statement .of-statement-sheet td {
+        display: table-cell !important;
+    }
+    body.of-print-statement .of-statement-sheet tr.is-print-omit,
+    body.of-print-statement .of-statement-sheet [hidden],
+    body.of-print-statement .of-statement-sheet [hidden] * {
         display: none !important;
+        visibility: hidden !important;
     }
 }
 </style>
 <script>
 window.ofPrintStatement = function () {
-    document.body.classList.add('of-print-statement');
-    var cleanup = function () {
-        document.body.classList.remove('of-print-statement');
-        window.removeEventListener('afterprint', cleanup);
-    };
-    window.addEventListener('afterprint', cleanup);
+    var body = document.body;
+    var root = document.documentElement;
+    body.classList.add('of-print-statement');
+    var done = false;
+    var polls = 0;
+    var sawPrint = false;
+    var mq = window.matchMedia ? window.matchMedia('print') : null;
+
+    function releaseVisibility() {
+        body.classList.remove('of-print-statement');
+        root.classList.remove('of-print-statement');
+        var nodes = [body];
+        body.querySelectorAll('*').forEach(function (el) { nodes.push(el); });
+        nodes.forEach(function (el) {
+            el.style.setProperty('visibility', 'visible', 'important');
+        });
+        void body.offsetHeight;
+        nodes.forEach(function (el) { el.style.removeProperty('visibility'); });
+        body.classList.remove('modal-open');
+        body.style.overflow = '';
+        body.style.paddingRight = '';
+        document.querySelectorAll('.modal-backdrop').forEach(function (node) {
+            node.remove();
+        });
+    }
+
+    function cleanup() {
+        if (done) return;
+        if (mq && mq.matches) return;
+        done = true;
+        window.removeEventListener('afterprint', onAfter);
+        if (mq) {
+            if (mq.removeEventListener) mq.removeEventListener('change', onMedia);
+            else if (mq.removeListener) mq.removeListener(onMedia);
+        }
+        releaseVisibility();
+    }
+
+    function onAfter() { cleanup(); }
+    function onMedia(event) {
+        if (event.matches) sawPrint = true;
+        else cleanup();
+    }
+    function poll() {
+        if (done) return;
+        if (mq && mq.matches) {
+            sawPrint = true;
+            setTimeout(poll, 400);
+            return;
+        }
+        if (!sawPrint) {
+            polls += 1;
+            if (polls < 8) {
+                setTimeout(poll, 400);
+                return;
+            }
+        }
+        cleanup();
+    }
+
+    window.addEventListener('afterprint', onAfter);
+    if (mq) {
+        if (mq.addEventListener) mq.addEventListener('change', onMedia);
+        else if (mq.addListener) mq.addListener(onMedia);
+    }
     window.print();
-    setTimeout(cleanup, 1000);
+    setTimeout(poll, 400);
 };
 </script>

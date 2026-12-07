@@ -545,17 +545,40 @@
         }
     }
 
+    function clearPrintOverlay() {
+        if (printModal) {
+            const Modal = window.bootstrap && window.bootstrap.Modal;
+            const instance = Modal && Modal.getInstance ? Modal.getInstance(printModal) : null;
+            if (instance) instance.dispose();
+            printModal.classList.remove('show');
+            printModal.style.display = '';
+            printModal.setAttribute('aria-hidden', 'true');
+            printModal.removeAttribute('aria-modal');
+            printModal.removeAttribute('role');
+        }
+        document.body.classList.remove('modal-open');
+        document.body.style.overflow = '';
+        document.body.style.paddingRight = '';
+        document.querySelectorAll('.modal-backdrop').forEach(function (node) {
+            node.remove();
+        });
+    }
+
     const printGo = document.getElementById('customerPrintGo');
     if (printGo) {
         printGo.addEventListener('click', function () {
             if (!applyStatementRange()) return;
-            const modal = window.bootstrap && window.bootstrap.Modal
-                ? window.bootstrap.Modal.getOrCreateInstance(printModal)
-                : null;
-            modal?.hide();
-            window.addEventListener('afterprint', restoreStatement, { once: true });
+            clearPrintOverlay();
+            const finish = function () {
+                restoreStatement();
+                clearPrintOverlay();
+            };
+            window.addEventListener('afterprint', finish, { once: true });
             if (window.ofPrintStatement) window.ofPrintStatement();
-            else window.print();
+            else {
+                window.print();
+                finish();
+            }
         });
     }
 })();
